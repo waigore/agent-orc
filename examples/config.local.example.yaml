@@ -19,8 +19,9 @@
 #     gate_backoff_max_seconds: 120
 #
 # providers:
+#   # Optional transition alias (same unified CLI as grok after channel switch).
 #   cursor:
-#     command: ["cursor-agent", "-p", "--force", "--trust", "--workspace", "{workdir}", "{prompt}"]
+#     command: ["cursor-agent", "-p", "{prompt}", "--cwd", "{workdir}", "--always-approve"]
 #   grok:
 #     command: ["grok", "-p", "{prompt}", "--cwd", "{workdir}", "--always-approve"]
 #   hermes:

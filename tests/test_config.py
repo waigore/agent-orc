@@ -135,7 +135,7 @@ def test_shipped_config_loads() -> None:
     assert resolved_gate_backoff_initial_seconds(implement, cfg.orchestrator) == 10
     assert resolved_gate_backoff_max_seconds(implement, cfg.orchestrator) == 60
     babysit = cfg.agents["babysit-pr-agent"]
-    assert babysit.provider == "cursor"
+    assert babysit.provider == "grok"
     assert babysit.gate is not None
     assert babysit.gate.command[-1].endswith("babysit-pr-agent/scripts/gate.sh")
     assert len(enabled_agents(cfg)) == 9
@@ -147,7 +147,7 @@ def test_shipped_config_loads() -> None:
         "issue-workflow-refine-agent",
     ]
     feedback = cfg.agents["handle-feedback-agent"]
-    assert feedback.provider == "cursor"
+    assert feedback.provider == "grok"
     assert feedback.gate is not None
     assert "list-feedback-issues.sh" in " ".join(feedback.gate.command)
     assert feedback.issues is not None

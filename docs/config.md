@@ -43,18 +43,20 @@ Shipped example defaults (see [`examples/config.yaml`](../examples/config.yaml))
 
 | Provider | Binary | Headless + workdir |
 |----------|--------|--------------------|
-| cursor | `cursor-agent` (not bare `agent` — that may be Grok) | `-p --force --trust --workspace {workdir} {prompt}` |
-| grok | `grok` | `-p {prompt} --cwd {workdir} --always-approve` |
+| grok | `grok` ([headless](https://docs.x.ai/build/cli/headless-scripting)) | `-p {prompt} --cwd {workdir} --always-approve` |
+| cursor | `cursor-agent` (optional; same unified CLI after `cursor-agent update --channel grok`) | same argv shape as `grok` |
 | hermes | `hermes` ([CLI](https://hermes-agent.nousresearch.com/docs/reference/cli-commands)) | `-z {prompt} --yolo --in {workdir} -s {skill}` (also process cwd; do not pass Hermes `-w`/`--worktree`) |
 | opencode | `opencode` | `run --auto {prompt}` (workdir via process cwd **and** `$PWD`; OpenCode reads `$PWD`, not only `getcwd()`; no `--dir` on local v2.1.x) |
 | opencode-qwen38-max | `opencode` | `run --auto --model opencode-go/qwen3.8-max {prompt}` ([OpenCode Go](https://opencode.ai/docs/go/)) |
 | opencode-deepseek-v41-flash | `opencode` | `run --auto --model opencode-go/deepseek-v4.1-flash {prompt}` |
 
+Do not pass unified Grok Build `-w`/`--worktree`: agent-orc owns worktrees. Prefer `providers.grok`; keep `providers.cursor` only as a transition alias for hosts still invoking `cursor-agent`.
+
 Hermes: project skills under `.hermes/skills/` and `.agents/skills/` are trust-gated. Before every Hermes agent run, agent-orc runs `hermes skills trust` on the worktree and the target `--repo-root` (failures are logged; the run continues). agent-orc does not bind or delete Hermes sessions for `-z` oneshots.
 
 OpenCode providers: agent-orc injects `--session <id>` when missing, then runs `opencode session delete <id>` when the run ends or on forced shutdown (before process kill — kill alone is not enough; the OpenCode server can respawn killed sessions).
 
-Example agent→provider mapping: planner → `opencode-qwen38-max`; refine → `grok`; verify → `opencode-deepseek-v41-flash`; others → `cursor`.
+Example agent→provider mapping: planner → `opencode-qwen38-max`; verify → `opencode-deepseek-v41-flash`; other sample agents → `grok`.
 
 ## Schedules
 
@@ -129,7 +131,7 @@ Example:
 agents:
   issue-workflow-review-agent:
     skill: issue-workflow-review-agent
-    provider: cursor
+    provider: grok
     enabled: true
     prompt: |
       ...
