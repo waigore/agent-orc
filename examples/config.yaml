@@ -25,18 +25,17 @@ schedules:
       - project-planner-agent
 
 providers:
-  # Prefer cursor-agent: plain `agent` may resolve to Grok's binary on PATH.
-  # Docs: https://cursor.com/docs/cli/using — -p/--print, --workspace, --force/--yolo, --trust
+  # Docs: https://docs.x.ai/build/cli/headless-scripting — -p/--single, --cwd, --always-approve
+  # After `cursor-agent update --channel grok`, cursor-agent is the unified Grok Build
+  # CLI (same binary as `grok`). Prefer providers.grok; keep cursor as a transition alias.
   cursor:
     command:
       - cursor-agent
       - -p
-      - --force
-      - --trust
-      - --workspace
-      - "{workdir}"
       - "{prompt}"
-  # Docs: https://docs.x.ai/build/cli/headless-scripting — -p/--single, --cwd, --always-approve
+      - --cwd
+      - "{workdir}"
+      - --always-approve
   grok:
     command:
       - grok
@@ -96,7 +95,7 @@ agents:
 
   issue-workflow-review-agent:
     skill: issue-workflow-review-agent
-    provider: cursor
+    provider: grok
     enabled: true
     gate:
       command:
@@ -136,7 +135,7 @@ agents:
 
   issue-workflow-implement-agent:
     skill: issue-workflow-implement-agent
-    provider: cursor
+    provider: grok
     enabled: true
     gate:
       command:
@@ -176,7 +175,7 @@ agents:
 
   issue-workflow-accept-agent:
     skill: issue-workflow-accept-agent
-    provider: cursor
+    provider: grok
     enabled: true
     gate:
       command:
@@ -196,7 +195,7 @@ agents:
 
   handle-feedback-agent:
     skill: handle-feedback-agent
-    provider: cursor
+    provider: grok
     enabled: true
     gate:
       command:
@@ -215,7 +214,7 @@ agents:
 
   babysit-pr-agent:
     skill: babysit-pr-agent
-    provider: cursor
+    provider: grok
     enabled: true
     gate:
       command:
