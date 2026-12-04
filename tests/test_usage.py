@@ -289,9 +289,7 @@ def test_run_skill_once_records_grok_usage(temp_git_repo: Path, tmp_path: Path) 
     assert ends and ends[0]["usage"]["total_tokens"] == 19
 
 
-def test_run_skill_once_skips_usage_on_nonzero(
-    temp_git_repo: Path, tmp_path: Path
-) -> None:
+def test_run_skill_once_skips_usage_on_nonzero(temp_git_repo: Path, tmp_path: Path) -> None:
     import yaml
 
     from agent_orc.config import load_config
@@ -333,8 +331,6 @@ def test_run_skill_once_skips_usage_on_nonzero(
     )
     config = load_config(cfg_dir)
     logs = tmp_path / "logs"
-    code = run_skill_once(
-        config.agents["fail-agent"], config, workdir=temp_git_repo, logs_dir=logs
-    )
+    code = run_skill_once(config.agents["fail-agent"], config, workdir=temp_git_repo, logs_dir=logs)
     assert code == 3
     assert not usage_ledger_path(logs).exists()

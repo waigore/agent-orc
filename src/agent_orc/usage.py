@@ -193,12 +193,8 @@ def parse_grok_stdout(text: str) -> RunUsage | None:
     return RunUsage(
         provider="grok",
         model=model if isinstance(model, str) else None,
-        input_tokens=_as_int(
-            usage_block.get("input_tokens", usage_block.get("inputTokens"))
-        ),
-        output_tokens=_as_int(
-            usage_block.get("output_tokens", usage_block.get("outputTokens"))
-        ),
+        input_tokens=_as_int(usage_block.get("input_tokens", usage_block.get("inputTokens"))),
+        output_tokens=_as_int(usage_block.get("output_tokens", usage_block.get("outputTokens"))),
         cache_read_tokens=_as_int(
             usage_block.get(
                 "cache_read_input_tokens",
@@ -214,9 +210,7 @@ def parse_grok_stdout(text: str) -> RunUsage | None:
         reasoning_tokens=_as_int(
             usage_block.get("reasoning_tokens", usage_block.get("reasoningTokens"))
         ),
-        total_tokens=_as_int(
-            usage_block.get("total_tokens", usage_block.get("totalTokens"))
-        ),
+        total_tokens=_as_int(usage_block.get("total_tokens", usage_block.get("totalTokens"))),
         cost_usd=cost,
         num_turns=_as_int(data.get("num_turns", data.get("numTurns"))),
         session_id=_as_str(data.get("sessionId", data.get("session_id"))),
