@@ -28,6 +28,7 @@ providers:
   # Docs: https://docs.x.ai/build/cli/headless-scripting — -p/--single, --cwd, --always-approve
   # After `cursor-agent update --channel grok`, cursor-agent is the unified Grok Build
   # CLI (same binary as `grok`). Prefer providers.grok; keep cursor as a transition alias.
+  # agent-orc injects --output-format json when missing (usage ledger).
   cursor:
     command:
       - cursor-agent
@@ -47,6 +48,7 @@ providers:
   # Docs: https://hermes-agent.nousresearch.com/docs/reference/cli-commands — -z oneshot, --yolo, --in, -s
   # Do not pass Hermes -w/--worktree; agent-orc owns worktrees.
   # agent-orc runs `hermes skills trust` on the worktree and repo root before each Hermes run.
+  # agent-orc injects --usage-file when missing (usage ledger).
   hermes:
     command:
       - hermes
@@ -59,6 +61,7 @@ providers:
       - "{skill}"
   # Docs: https://opencode.ai/docs/cli/ — `opencode run`; --auto for unattended.
   # Local v2.x has no --dir on run; orchestrator sets process cwd to the worktree.
+  # agent-orc binds --session, exports usage on success, then deletes the session.
   opencode:
     command:
       - opencode

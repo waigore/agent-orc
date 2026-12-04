@@ -13,10 +13,11 @@ agent-orc is an **independent orchestrator**: install once, point at any git rep
 5. **Assignment** (`assignment.py`): `{parallel_id}` / `{issue}` in the prompt, and the in-memory issue map.
 6. **Worktree** (`worktree.py`): create/delete isolated checkouts under the target repo; pull on orchestrator root.
 7. **Crew bridge** (`crew/`): CrewAI Agent/Task/Crew + `ProviderCliTool`; default path invokes the tool directly (no LLM) so CLI cost is the agent run itself. Optional `use_crew_kickoff` for future LLM-driven use.
-8. **Providers** (`providers/`): render configured argv templates.
-9. **Messaging** (`messaging.py`): no-op `publish` / `subscribe` for later agent-to-agent hooks.
-10. **Shutdown** (`shutdown.py`): SIGINT confirm, delete tracked OpenCode sessions, kill process groups, purge worktrees.
-11. **github_gh** (`github_gh.py`): thin `gh` wrapper for e2e (not used by the daemon loop).
+8. **Providers** (`providers/`): render configured argv templates; inject usage-capture flags (grok JSON output, Hermes usage-file, OpenCode session bind/export/delete).
+9. **Usage** (`usage.py`): normalize provider token estimates; append complete sessions to `{logs_dir}/usage.jsonl`; attach the row on `skill.end` when recorded.
+10. **Messaging** (`messaging.py`): no-op `publish` / `subscribe` for later agent-to-agent hooks.
+11. **Shutdown** (`shutdown.py`): SIGINT confirm, delete tracked OpenCode sessions, kill process groups, purge worktrees.
+12. **github_gh** (`github_gh.py`): thin `gh` wrapper for e2e (not used by the daemon loop).
 
 ## Parallelism
 

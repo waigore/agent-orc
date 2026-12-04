@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 from collections.abc import Callable
 from pathlib import Path
+from typing import Any
 
 from crewai import Agent, Crew, Process, Task
 
@@ -14,8 +15,25 @@ from agent_orc.crew.tools import ProviderCliTool, run_provider_command
 from agent_orc.logging_setup import agent_run_log_path
 from agent_orc.messaging import publish
 from agent_orc.providers import render_command
-from agent_orc.providers.hermes import is_hermes_command, trust_project_skills
-from agent_orc.providers.opencode import bind_session, delete_session
+from agent_orc.providers.grok import ensure_output_format_json, is_grok_command
+from agent_orc.providers.hermes import (
+    ensure_usage_file,
+    is_hermes_command,
+    trust_project_skills,
+)
+from agent_orc.providers.opencode import (
+    bind_session,
+    delete_session,
+    export_session,
+    is_opencode_command,
+)
+from agent_orc.usage import (
+    RunUsage,
+    parse_grok_stdout,
+    parse_hermes_usage_file,
+    parse_opencode_export,
+    record_complete_usage,
+)
 
 logger = logging.getLogger("agent_orc.crew")
 
@@ -65,6 +83,45 @@ def build_crew(
     return crew, tool, session_id
 
 
+def _prepare_usage_capture(
+    command: list[str],
+    *,
+    log_path: Path,
+) -> tuple[list[str], Path | None]:
+    """Inject provider flags for usage capture. Returns (command, hermes_usage_path)."""
+    if is_hermes_command(command):
+        hermes_path = Path(str(log_path) + ".hermes-usage.json")
+        return ensure_usage_file(command, hermes_path), hermes_path
+    if is_grok_command(command):
+        return ensure_output_format_json(command), None
+    return list(command), None
+
+
+def _extract_usage(
+    command: list[str],
+    *,
+    log_path: Path,
+    workdir: Path,
+    session_id: str | None,
+    hermes_usage_path: Path | None,
+) -> RunUsage | None:
+    if is_opencode_command(command) and session_id is not None:
+        binary = command[0] if command else "opencode"
+        data = export_session(session_id, cwd=workdir, binary=binary)
+        if data is None:
+            return None
+        return parse_opencode_export(data)
+    if is_hermes_command(command) and hermes_usage_path is not None:
+        return parse_hermes_usage_file(hermes_usage_path)
+    if is_grok_command(command):
+        try:
+            text = log_path.read_text(encoding="utf-8")
+        except OSError:
+            return None
+        return parse_grok_stdout(text)
+    return None
+
+
 def run_skill_once(
     agent_cfg: AgentConfig,
     config: AppConfig,
@@ -93,10 +150,15 @@ def run_skill_once(
     For Hermes providers, runs `hermes skills trust` on the worktree and
     repo root before the CLI so project skills load; trust failures are
     logged and ignored.
+
+    On a complete exit (code 0) with usable provider usage, appends one row to
+    ``{logs_dir}/usage.jsonl``. Interrupted / incomplete sessions are skipped.
     """
     log_path = agent_run_log_path(logs_dir, agent_cfg.name, parallel_id)
     log_path.write_text("", encoding="utf-8")
     crew, tool, session_id = build_crew(agent_cfg, config, workdir=workdir, log_path=log_path)
+    prepared, hermes_usage_path = _prepare_usage_capture(tool.command, log_path=log_path)
+    tool.command = prepared
     publish(
         "skill.start",
         {
@@ -116,6 +178,7 @@ def run_skill_once(
         trust_project_skills(workdir, repo_root, binary=binary)
 
     code = 1
+    usage_row: dict[str, Any] | None = None
     try:
         if use_crew_kickoff:
             try:
@@ -133,21 +196,40 @@ def run_skill_once(
                 on_pid_done=on_pid_done,
             )
     finally:
+        if code == 0:
+            try:
+                usage = _extract_usage(
+                    tool.command,
+                    log_path=log_path,
+                    workdir=workdir,
+                    session_id=session_id,
+                    hermes_usage_path=hermes_usage_path,
+                )
+                usage_row = record_complete_usage(
+                    logs_dir,
+                    usage,
+                    agent=agent_cfg.name,
+                    parallel_id=parallel_id,
+                    issue=issue,
+                    log=str(log_path),
+                    provider_name=agent_cfg.provider,
+                )
+            except Exception:
+                logger.exception("usage capture failed for %s", agent_cfg.name)
         if session_id is not None:
             binary = tool.command[0] if tool.command else "opencode"
             delete_session(session_id, cwd=workdir, binary=binary)
             if on_opencode_session_done is not None:
                 on_opencode_session_done(session_id)
 
-    publish(
-        "skill.end",
-        {
-            "agent": agent_cfg.name,
-            "parallel_id": parallel_id,
-            "issue": issue,
-            "exit_code": code,
-            "log": str(log_path),
-            "opencode_session": session_id,
-        },
-    )
+    end_payload: dict[str, Any] = {
+        "agent": agent_cfg.name,
+        "parallel_id": parallel_id,
+        "issue": issue,
+        "exit_code": code,
+        "log": str(log_path),
+        "opencode_session": session_id,
+        "usage": usage_row,
+    }
+    publish("skill.end", end_payload)
     return code

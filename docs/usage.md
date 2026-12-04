@@ -67,6 +67,12 @@ Startup/config errors: exit **2**. Otherwise **0**, or **1** if a skill loop rai
 
 Under the target project’s `.orc/logs/`: `orchestrator.log` and `.orc/logs/<agent>/run-<parallel-id>-<timestamp>.log`.
 
+## Token usage ledger
+
+Complete agent sessions append one JSON line to `.orc/logs/usage.jsonl` (path = `{orchestrator.logs_dir}/usage.jsonl`). Each row is an estimate normalized from the provider CLI (grok/cursor-agent headless JSON, Hermes `--usage-file`, OpenCode `session export` before session delete). Fields include `ts`, `agent`, `parallel_id`, `issue`, `provider`, token counts, optional `cost_usd`, and `log`.
+
+Only **complete** runs are recorded (CLI exit 0 and usable token fields). Interrupted or incomplete sessions are treated as overhead and skipped. Grok/cursor-agent runs get `--output-format json` injected when missing so spend fields appear (run logs for those providers become JSON). Hermes gets `--usage-file` injected when missing. Tabulate with `jq`, e.g. `jq -s 'group_by(.agent) | map({agent: .[0].agent, total: map(.total_tokens // 0) | add})' .orc/logs/usage.jsonl`.
+
 ## Tests
 
 ```bash
@@ -75,6 +81,8 @@ uv run pytest -m "not e2e" && uv run pytest -m e2e
 ```
 
 E2e creates a `[orc-e2e]` GitHub issue on a **target project** and expects `status:accepted`. Set `ORC_E2E_REPO_ROOT` to that project (must have `.orc/config.yaml`). Needs `gh` auth and real provider CLIs. Run only when explicitly requested.
+
+Usage smoke (`tests/e2e/test_usage_smoke.py`): one trivial prompt per installed provider CLI (`grok`/`cursor-agent`, `hermes`, `opencode`); asserts a row lands in `usage.jsonl`. Missing CLI → skip; installed but empty usage → fail.
 
 ## Manual smoke
 

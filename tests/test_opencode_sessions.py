@@ -70,6 +70,27 @@ def test_delete_session_invokes_cli(tmp_path: Path, monkeypatch: pytest.MonkeyPa
     assert calls == [["opencode", "session", "delete", "ses_x"]]
 
 
+def test_export_session_parses_json(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from agent_orc.providers.opencode import export_session
+
+    class Result:
+        returncode = 0
+        stdout = (
+            '{"info":{"id":"ses_x","tokens":{"input":1,"output":2,'
+            '"reasoning":0,"cache":{"read":0,"write":0}},"cost":0.1}}'
+        )
+        stderr = ""
+
+    def fake_run(cmd, **kwargs):  # type: ignore[no-untyped-def]
+        assert cmd == ["opencode", "session", "export", "ses_x"]
+        return Result()
+
+    monkeypatch.setattr("agent_orc.providers.opencode.subprocess.run", fake_run)
+    data = export_session("ses_x", cwd=tmp_path)
+    assert data is not None
+    assert data["info"]["tokens"]["input"] == 1
+
+
 def test_force_shutdown_deletes_opencode_sessions(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
