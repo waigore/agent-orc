@@ -52,9 +52,11 @@ Shipped example defaults (see [`examples/config.yaml`](../examples/config.yaml))
 
 Do not pass unified Grok Build `-w`/`--worktree`: agent-orc owns worktrees. Prefer `providers.grok`; keep `providers.cursor` only as a transition alias for hosts still invoking `cursor-agent`.
 
-Hermes: project skills under `.hermes/skills/` and `.agents/skills/` are trust-gated. Before every Hermes agent run, agent-orc runs `hermes skills trust` on the worktree and the target `--repo-root` (failures are logged; the run continues). agent-orc does not bind or delete Hermes sessions for `-z` oneshots.
+Hermes: project skills under `.hermes/skills/` and `.agents/skills/` are trust-gated. Before every Hermes agent run, agent-orc runs `hermes skills trust` on the worktree and the target `--repo-root` (failures are logged; the run continues). agent-orc does not bind or delete Hermes sessions for `-z` oneshots. For usage capture, agent-orc injects `--usage-file` when missing.
 
-OpenCode providers: agent-orc injects `--session <id>` when missing, then runs `opencode session delete <id>` when the run ends or on forced shutdown (before process kill — kill alone is not enough; the OpenCode server can respawn killed sessions).
+OpenCode providers: agent-orc injects `--session <id>` when missing, exports the session for token totals on a successful exit, then runs `opencode session delete <id>` when the run ends or on forced shutdown (before process kill — kill alone is not enough; the OpenCode server can respawn killed sessions).
+
+Grok / cursor-agent: when `--output-format` is missing, agent-orc injects `--output-format json` so headless spend fields can be parsed into `.orc/logs/usage.jsonl` (complete sessions only; see [`usage.md`](usage.md)).
 
 Example agent→provider mapping: planner → `opencode-qwen38-max`; verify → `opencode-deepseek-v41-flash`; other sample agents → `grok`.
 

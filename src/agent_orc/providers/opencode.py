@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import json
 import logging
 import subprocess
 import uuid
 from collections.abc import Sequence
 from pathlib import Path
+from typing import Any
 
 PROVIDER_NAME = "opencode"
 
@@ -68,6 +70,56 @@ def bind_session(command: Sequence[str]) -> tuple[list[str], str | None]:
         return cmd, existing
     session_id = new_session_id()
     return ensure_session_flag(cmd, session_id), session_id
+
+
+def export_session(
+    session_id: str,
+    *,
+    cwd: Path | str | None = None,
+    binary: str = "opencode",
+) -> dict[str, Any] | None:
+    """
+    Best-effort ``opencode session export <id>`` → parsed JSON, or None on failure.
+
+    Call before ``delete_session`` so token totals are still available.
+    """
+    cmd = [binary, "session", "export", session_id]
+    try:
+        completed = subprocess.run(
+            cmd,
+            cwd=str(cwd) if cwd is not None else None,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+    except FileNotFoundError:
+        logger.warning("opencode binary not found; cannot export session %s", session_id)
+        return None
+    except OSError as exc:
+        logger.warning("failed to export opencode session %s: %s", session_id, exc)
+        return None
+    if completed.returncode != 0:
+        detail = (completed.stderr or completed.stdout or "").strip()
+        logger.warning(
+            "opencode session export %s exited %s: %s",
+            session_id,
+            completed.returncode,
+            detail or "(no output)",
+        )
+        return None
+    text = (completed.stdout or "").strip()
+    if not text:
+        logger.warning("opencode session export %s returned empty stdout", session_id)
+        return None
+    try:
+        data = json.loads(text)
+    except json.JSONDecodeError as exc:
+        logger.warning("opencode session export %s: invalid JSON: %s", session_id, exc)
+        return None
+    if not isinstance(data, dict):
+        logger.warning("opencode session export %s: expected JSON object", session_id)
+        return None
+    return data
 
 
 def delete_session(

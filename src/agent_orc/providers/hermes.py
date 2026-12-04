@@ -19,6 +19,26 @@ def is_hermes_command(command: Sequence[str]) -> bool:
     return binary == "hermes" or binary.startswith("hermes.")
 
 
+def command_has_usage_file(command: Sequence[str]) -> bool:
+    i = 0
+    while i < len(command):
+        part = command[i]
+        if part == "--usage-file":
+            return True
+        if part.startswith("--usage-file="):
+            return True
+        i += 1
+    return False
+
+
+def ensure_usage_file(command: Sequence[str], path: Path | str) -> list[str]:
+    """Append ``--usage-file PATH`` for oneshot runs when missing."""
+    cmd = list(command)
+    if not is_hermes_command(cmd) or command_has_usage_file(cmd):
+        return cmd
+    return cmd + ["--usage-file", str(path)]
+
+
 def trust_project_skills(
     *paths: Path | str | None,
     binary: str = "hermes",
