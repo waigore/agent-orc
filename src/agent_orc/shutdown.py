@@ -1,4 +1,4 @@
-"""SIGINT handling: warn, confirm, kill children, delete OpenCode sessions, purge worktrees."""
+"""Signal handling: warn/confirm on SIGINT/SIGTERM; always force on SIGHUP; kill children."""
 
 from __future__ import annotations
 
@@ -56,6 +56,15 @@ class ShutdownController:
         signal.signal(signal.SIGINT, self._handle_sigint)
         if hasattr(signal, "SIGTERM"):
             signal.signal(signal.SIGTERM, self._handle_sigint)
+        # Terminal/SSH hangup: no confirm — provider CLIs use start_new_session
+        # so default SIGHUP on the orc alone leaves them as PPID-1 orphans.
+        if hasattr(signal, "SIGHUP"):
+            signal.signal(signal.SIGHUP, self._handle_sighup)
+
+    def _handle_sighup(self, signum: int, frame: object) -> None:
+        logger.warning("SIGHUP: forcing shutdown (kill agent process groups, purge worktrees)")
+        self.force_shutdown()
+        raise SystemExit(129)
 
     def _handle_sigint(self, signum: int, frame: object) -> None:
         self._force_count += 1

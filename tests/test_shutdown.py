@@ -67,5 +67,34 @@ def test_confirm_false_resets(monkeypatch: pytest.MonkeyPatch) -> None:
     assert ctl._force_count == 0
 
 
+def test_sighup_forces_shutdown_without_confirm(monkeypatch: pytest.MonkeyPatch) -> None:
+    killed: list[int] = []
+    ctl = ShutdownController(confirm_fn=lambda _m: False)
+    ctl.active_pids.add(4242)
+    monkeypatch.setattr("agent_orc.shutdown.os.killpg", lambda pid, _sig: killed.append(pid))
+    monkeypatch.setattr("agent_orc.shutdown.os.kill", lambda pid, _sig: killed.append(pid))
+    with pytest.raises(SystemExit) as exc:
+        ctl._handle_sighup(1, None)
+    assert exc.value.code == 129
+    assert ctl.shutting_down is True
+    assert 4242 in killed
+    assert ctl.active_pids == set()
+
+
+def test_install_registers_sighup(monkeypatch: pytest.MonkeyPatch) -> None:
+    registered: dict[int, object] = {}
+    monkeypatch.setattr(
+        "agent_orc.shutdown.signal.signal",
+        lambda sig, handler: registered.__setitem__(int(sig), handler),
+    )
+    ctl = ShutdownController()
+    ctl.install()
+    import signal as signal_mod
+
+    assert registered[int(signal_mod.SIGINT)] == ctl._handle_sigint
+    assert registered[int(signal_mod.SIGTERM)] == ctl._handle_sigint
+    assert registered[int(signal_mod.SIGHUP)] == ctl._handle_sighup
+
+
 def os_get_fake_pid() -> int:
     return 1

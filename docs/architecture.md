@@ -16,7 +16,7 @@ agent-orc is an **independent orchestrator**: install once, point at any git rep
 8. **Providers** (`providers/`): render configured argv templates; inject usage-capture flags (grok JSON output, Hermes usage-file, OpenCode session bind/export/delete).
 9. **Usage** (`usage.py`): normalize provider token estimates; append complete sessions to `{logs_dir}/usage.jsonl`; attach the row on `skill.end` when recorded.
 10. **Messaging** (`messaging.py`): no-op `publish` / `subscribe` for later agent-to-agent hooks.
-11. **Shutdown** (`shutdown.py`): SIGINT confirm, delete tracked OpenCode sessions, kill process groups, purge worktrees.
+11. **Shutdown** (`shutdown.py`): SIGINT/SIGTERM confirm; SIGHUP always forces; delete tracked OpenCode sessions, kill process groups, purge worktrees.
 12. **github_gh** (`github_gh.py`): thin `gh` wrapper for e2e (not used by the daemon loop).
 
 ## Parallelism
