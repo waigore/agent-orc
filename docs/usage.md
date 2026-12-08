@@ -59,7 +59,7 @@ Worktrees and logs live **under the target project** (typically `.orc/worktrees/
 
 ## Shutdown
 
-Ctrl-C with running agents: warn and confirm (TTY). Confirm or second Ctrl-C / non-TTY: delete tracked OpenCode sessions (`opencode session delete <id>`), kill agent process groups, and purge worktrees. Exit code **130**. OpenCode runs are started with a bound `--session` id so a restarted OpenCode server cannot respawn a killed agent.
+Ctrl-C / SIGTERM with running agents: warn and confirm (TTY). Confirm or second Ctrl-C / non-TTY: delete tracked OpenCode sessions (`opencode session delete <id>`), kill agent process groups, and purge worktrees. Exit code **130**. **SIGHUP** (terminal/SSH hangup) always forces the same cleanup with no confirm (exit **129**) — provider CLIs run in their own session, so an unreaped hangup would leave them as PPID-1 orphans. OpenCode runs are started with a bound `--session` id so a restarted OpenCode server cannot respawn a killed agent.
 
 Startup/config errors: exit **2**. Otherwise **0**, or **1** if a skill loop raised.
 
