@@ -35,12 +35,14 @@ uv run agent-orc --repo-root /path/to/project --yes           # all enabled; no 
 uv run agent-orc --repo-root /path/to/project -n 3 --yes      # each slot × 3, then exit
 uv run agent-orc --repo-root /path/to/project \
   --agents issue-workflow-review-agent -n 1
+uv run agent-orc --repo-root /path/to/project --dump-config   # print consolidated config, exit
 ```
 
 | Flag | Meaning |
 |------|---------|
 | `--repo-root PATH` | Git repository to work in (default: cwd) |
 | `--config-dir PATH` | Directory with `config.yaml` (default: `<repo-root>/.orc`) |
+| `--dump-config` | Print the consolidated config (`config.yaml` deep-merged with `config.local.yaml`, env-expanded, defaults resolved) as YAML and exit (0) without running anything |
 | `--yes` | Skip multi-select; run all enabled agents (leaves and composites) |
 | `--agents a,b` | Run only these agent names (composite names do not auto-include their leaf refs) |
 | `-n N` | Each parallel slot runs N times (recurring) or N successful cron fires (schedule-only), then exit (omit = daemon). For a composite, one run/fire is one full chain pass |
