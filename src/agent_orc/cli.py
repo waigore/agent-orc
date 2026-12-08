@@ -8,7 +8,9 @@ import logging
 import sys
 from pathlib import Path
 
-from agent_orc.config import ConfigError, load_config
+import yaml
+
+from agent_orc.config import ConfigError, app_config_to_dict, load_config
 from agent_orc.logging_setup import setup_orchestrator_logging
 from agent_orc.select import resolve_selected_agents
 from agent_orc.shutdown import ShutdownController
@@ -56,6 +58,14 @@ def build_parser() -> argparse.ArgumentParser:
         default=None,
         help="Target git repository root (default: cwd)",
     )
+    parser.add_argument(
+        "--dump-config",
+        action="store_true",
+        help=(
+            "Print the consolidated config (config.yaml deep-merged with "
+            "config.local.yaml, env-expanded, defaults resolved) as YAML and exit"
+        ),
+    )
     return parser
 
 
@@ -75,6 +85,17 @@ def run(args: argparse.Namespace) -> int:
     if config_dir is None:
         config_dir = repo_root / ".orc"
     config = load_config(config_dir)
+
+    if args.dump_config:
+        print(
+            yaml.safe_dump(
+                app_config_to_dict(config),
+                sort_keys=False,
+                default_flow_style=False,
+            ),
+            end="",
+        )
+        return 0
 
     logs_dir = (repo_root / config.orchestrator.logs_dir).resolve()
     setup_orchestrator_logging(logs_dir)

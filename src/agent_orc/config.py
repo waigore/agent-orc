@@ -5,7 +5,7 @@ from __future__ import annotations
 import math
 import os
 import re
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
@@ -483,6 +483,13 @@ def load_config(config_dir: Path | None = None) -> AppConfig:
         schedules=schedules,
         config_dir=root.resolve(),
     )
+
+
+def app_config_to_dict(config: AppConfig) -> dict[str, Any]:
+    """Serialize a parsed AppConfig to plain dicts (YAML/JSON friendly)."""
+    data = asdict(config)
+    data["config_dir"] = str(config.config_dir)
+    return data
 
 
 def enabled_agents(config: AppConfig) -> list[AgentConfig]:

@@ -8,6 +8,34 @@ from agent_orc.cli import build_parser, run
 from helpers import write_test_config
 
 
+def test_dump_config_prints_yaml_and_skips_run(
+    temp_git_repo: Path, fake_cli: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    import yaml
+
+    cfg_dir = temp_git_repo / ".orc"
+    write_test_config(cfg_dir, fake_cli=fake_cli)
+    args = build_parser().parse_args(
+        [
+            "--dump-config",
+            "--config-dir",
+            str(cfg_dir),
+            "--repo-root",
+            str(temp_git_repo),
+        ]
+    )
+    code = run(args)
+    assert code == 0
+    out = capsys.readouterr().out
+    data = yaml.safe_load(out)
+    assert data["orchestrator"]["cooldown_seconds"] == 0
+    assert "fake" in data["providers"]
+    assert "project-planner-agent" in data["agents"]
+    # No supervisor side effects: nothing ran, no logs were created.
+    assert not (temp_git_repo / ".orc" / "logs").exists()
+    assert not list((temp_git_repo / ".orc" / "worktrees").glob("*"))
+
+
 def test_cli_smoke_all_eight(
     temp_git_repo: Path, fake_cli: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

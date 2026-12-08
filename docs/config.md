@@ -11,6 +11,8 @@
 
 Load order: `config.yaml`, then deep-merge `config.local.yaml` if present. Nested maps merge; leaves in local win. After merge, every string leaf is expanded for environment placeholders (see below).
 
+Run `agent-orc --dump-config` (optionally with `--repo-root` / `--config-dir`) to print the consolidated result of that pipeline — merged, env-expanded, defaults resolved — as YAML and exit without starting the supervisor.
+
 agent-orc never loads config from its own install directory. Point `--repo-root` (or cwd) at the project; optional `--config-dir` overrides `<repo>/.orc`.
 
 ## Environment substitution
