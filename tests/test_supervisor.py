@@ -604,6 +604,49 @@ async def test_parallel_slots_claim_distinct_issues(
 
 
 @pytest.mark.asyncio
+async def test_parallel_slots_skip_parent_with_open_sub_issues(
+    temp_git_repo: Path, fake_cli: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    tracked = _track_runs(monkeypatch)
+    payload = json.dumps(
+        [
+            {
+                "number": 12,
+                "sub_issues": [{"number": 13, "state": "OPEN"}, {"number": 14, "state": "OPEN"}],
+            },
+            {"number": 13},
+            {"number": 14},
+        ]
+    )
+    cfg_dir = temp_git_repo / ".orc"
+    write_test_config(
+        cfg_dir,
+        fake_cli=fake_cli,
+        agents=["issue-workflow-review-agent"],
+        cooldown=0,
+        stagger=0,
+        agent_timing={
+            "issue-workflow-review-agent": {
+                "parallel_run": 2,
+                "prompt": "id={parallel_id} issue={issue}",
+                "issues": {"command": ["python3", "-c", f"print({payload!r})"]},
+            }
+        },
+    )
+    config = load_config(cfg_dir)
+    code = await run_supervisor(
+        config,
+        [config.agents["issue-workflow-review-agent"]],
+        count=1,
+        repo_root=temp_git_repo,
+    )
+    assert code == 0
+    prompts = tracked["prompts"]
+    assert isinstance(prompts, list)
+    assert {prompt.split()[1] for prompt in prompts} <= {"issue=13", "issue=14"}
+
+
+@pytest.mark.asyncio
 async def test_parallel_slots_wait_for_a_free_issue(
     temp_git_repo: Path, fake_cli: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

@@ -111,7 +111,7 @@ Values are numbers `>= 0`. Setting one key does not change the others.
 
 **parallel_run:** integer **>= 1**. Omitted means **1** (one loop, no issue claim on leaves). Above 1, that many slots run. Each slot keeps its own cooldown and gate backoff. `-n` counts per slot (one full chain pass for composites).
 
-**issues.command:** optional on **leaves** (and chain steps). Prints a JSON array of objects with `number`, the same shape as `gh issue list --json number`. For standalone leaves, used only when `parallel_run` > 1. After the gate passes, the slot claims the **first free number in that list order** that no slot in this process owns. No free number is a claim miss: same backoff as a gate miss, no worktree, and it does not count toward `-n`. The map lives in memory for this process only. Prompt placeholders `{parallel_id}` and `{issue}` are always filled (`issue` is `none` when nothing was claimed).
+**issues.command:** optional on **leaves** (and chain steps). Prints a JSON array of objects with `number`, the same shape as `gh issue list --json number`. Each object may also carry `sub_issues`: its direct GitHub sub-issues as `[{"number": N, "state": "OPEN"|"CLOSED"}]` (state is case-insensitive). An issue with no or empty `sub_issues` is a leaf. A parent with any open sub-issue is dropped from the candidates; a parent whose sub-issues are all closed stays eligible (only direct children are checked). Sibling leaves remain claimable by different slots in parallel. Each keep/drop decision for a parent or a listed sub-issue, and each claim or ownership skip for them, is logged with its reason. For standalone leaves, used only when `parallel_run` > 1. After the gate passes, the slot claims the **first free eligible number in that list order** that no slot in this process owns. No free number is a claim miss: same backoff as a gate miss, no worktree, and it does not count toward `-n`. The map lives in memory for this process only. Prompt placeholders `{parallel_id}` and `{issue}` are always filled (`issue` is `none` when nothing was claimed).
 
 ### Chains (composites)
 
@@ -153,7 +153,7 @@ agents:
           Run refine unattended.
 ```
 
-Example workflow agents call [`.orc/scripts/list-status-issues.sh`](../examples/scripts/list-status-issues.sh) (copy into the project) so candidates are ordered by priority, then type, then wave, then number. That list is only a parallel lock; agents discovering with `Assigned issue: none` still judge per the project’s dispatch docs. See [project integration](project-integration.md).
+Example workflow agents call [`.orc/scripts/list-status-issues.sh`](../examples/scripts/list-status-issues.sh) (copy into the project) so candidates are ordered by priority, then type, then wave, then number, with each issue's `sub_issues` fetched via `gh api graphql`. That list is only a parallel lock; agents discovering with `Assigned issue: none` still judge per the project’s dispatch docs. See [project integration](project-integration.md).
 
 Example gate (open issues that include the status label):
 
