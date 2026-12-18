@@ -28,6 +28,8 @@
 #     command: ["hermes", "-z", "{prompt}", "--yolo", "--in", "{workdir}", "-s", "{skill}"]
 #   opencode:
 #     command: ["opencode", "run", "--auto", "{prompt}"]
+#   agy:
+#     command: ["agy", "-p", "{prompt}", "--dangerously-skip-permissions"]
 #
 # Env substitution (any string leaf after merge): ${VAR} or ${VAR:-default}.
 # Unset ${VAR} without a default fails config load. Literals need no env.

@@ -48,6 +48,7 @@ Shipped example defaults (see [`examples/config.yaml`](../examples/config.yaml))
 | grok | `grok` ([headless](https://docs.x.ai/build/cli/headless-scripting)) | `-p {prompt} --cwd {workdir} --always-approve` |
 | cursor | `cursor-agent` (optional; same unified CLI after `cursor-agent update --channel grok`) | same argv shape as `grok` |
 | hermes | `hermes` ([CLI](https://hermes-agent.nousresearch.com/docs/reference/cli-commands)) | `-z {prompt} --yolo --in {workdir} -s {skill}` (also process cwd; do not pass Hermes `-w`/`--worktree`) |
+| agy | `agy` (Antigravity CLI) | `-p {prompt} --dangerously-skip-permissions` (workdir via process cwd **and** `$PWD`; no `--cwd` flag) |
 | opencode | `opencode` | `run --auto {prompt}` (workdir via process cwd **and** `$PWD`; OpenCode reads `$PWD`, not only `getcwd()`; no `--dir` on local v2.1.x) |
 | opencode-qwen38-max | `opencode` | `run --auto --model opencode-go/qwen3.8-max {prompt}` ([OpenCode Go](https://opencode.ai/docs/go/)) |
 | opencode-deepseek-v41-flash | `opencode` | `run --auto --model opencode-go/deepseek-v4.1-flash {prompt}` |
@@ -59,6 +60,8 @@ Hermes: project skills under `.hermes/skills/` and `.agents/skills/` are trust-g
 OpenCode providers: agent-orc injects `--session <id>` when missing, exports the session for token totals on a successful exit, then runs `opencode session delete <id>` when the run ends or on forced shutdown (before process kill — kill alone is not enough; the OpenCode server can respawn killed sessions).
 
 Grok / cursor-agent: when `--output-format` is missing, agent-orc injects `--output-format json` so headless spend fields can be parsed into `.orc/logs/usage.jsonl` (complete sessions only; see [`usage.md`](usage.md)).
+
+agy: headless `-p` / `--print` plus `--dangerously-skip-permissions` for unattended tool use (same role as grok `--always-approve` / hermes `--yolo` / opencode `--auto`). On forced shutdown, agent-orc soft-interrupts agy process groups with **SIGINT** then **SIGTERM** (agy's documented cancel path: result `ERROR` / `finished_reason: interrupted`), waits briefly, then **SIGKILL** the group. Other providers still get SIGKILL immediately.
 
 Example agent→provider mapping: planner → `opencode-qwen38-max`; verify → `opencode-deepseek-v41-flash`; other sample agents → `grok`.
 

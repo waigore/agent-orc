@@ -29,7 +29,7 @@ def provider_cli_env(workdir: Path, *, base: Mapping[str, str] | None = None) ->
 
 
 class ProviderCliTool(BaseTool):
-    """Shell out to cursor/grok/opencode (or a fake) inside the worktree."""
+    """Shell out to cursor/grok/opencode/agy (or a fake) inside the worktree."""
 
     name: str = "run_agent_cli"
     description: str = "Run the configured agent CLI once in the worktree, then stop."

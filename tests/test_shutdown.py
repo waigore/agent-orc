@@ -81,6 +81,74 @@ def test_sighup_forces_shutdown_without_confirm(monkeypatch: pytest.MonkeyPatch)
     assert ctl.active_pids == set()
 
 
+def test_agy_soft_interrupt_then_sigkill(monkeypatch: pytest.MonkeyPatch) -> None:
+    import signal as signal_mod
+
+    signals: list[tuple[int, int]] = []
+    alive = {9001}
+
+    def fake_killpg(pid: int, sig: int) -> None:
+        signals.append((pid, int(sig)))
+        if sig in (int(signal_mod.SIGINT), int(signal_mod.SIGTERM)):
+            return
+        if sig == int(signal_mod.SIGKILL):
+            alive.discard(pid)
+
+    def fake_kill(pid: int, sig: int) -> None:
+        if sig == 0:
+            if pid not in alive:
+                raise ProcessLookupError()
+            return
+        fake_killpg(pid, sig)
+
+    monkeypatch.setattr("agent_orc.shutdown.os.killpg", fake_killpg)
+    monkeypatch.setattr("agent_orc.shutdown.os.kill", fake_kill)
+    monkeypatch.setattr("agent_orc.shutdown.time.sleep", lambda _s: None)
+
+    ctl = ShutdownController(soft_kill_grace_seconds=0.01)
+    ctl.register_pid(9001, soft_interrupt=True)
+    ctl.register_pid(9002, soft_interrupt=False)
+    ctl.force_shutdown()
+
+    soft = [(p, s) for p, s in signals if p == 9001]
+    assert soft[0] == (9001, int(signal_mod.SIGINT))
+    assert soft[1] == (9001, int(signal_mod.SIGTERM))
+    assert soft[-1] == (9001, int(signal_mod.SIGKILL))
+    hard = [(p, s) for p, s in signals if p == 9002]
+    assert hard == [(9002, int(signal_mod.SIGKILL))]
+    assert ctl.active_pids == set()
+    assert ctl.active_children == {}
+
+
+def test_agy_soft_interrupt_skips_sigkill_when_exited(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import signal as signal_mod
+
+    signals: list[tuple[int, int]] = []
+
+    def fake_killpg(pid: int, sig: int) -> None:
+        signals.append((pid, int(sig)))
+
+    def fake_kill(pid: int, sig: int) -> None:
+        if sig == 0:
+            raise ProcessLookupError()
+        fake_killpg(pid, sig)
+
+    monkeypatch.setattr("agent_orc.shutdown.os.killpg", fake_killpg)
+    monkeypatch.setattr("agent_orc.shutdown.os.kill", fake_kill)
+    monkeypatch.setattr("agent_orc.shutdown.time.sleep", lambda _s: None)
+
+    ctl = ShutdownController(soft_kill_grace_seconds=0.01)
+    ctl.register_pid(9001, soft_interrupt=True)
+    ctl.force_shutdown()
+
+    # Died on SIGINT: no SIGTERM follow-up, no SIGKILL.
+    assert signals == [(9001, int(signal_mod.SIGINT))]
+    assert ctl.active_pids == set()
+    assert ctl.active_children == {}
+
+
 def test_install_registers_sighup(monkeypatch: pytest.MonkeyPatch) -> None:
     registered: dict[int, object] = {}
     monkeypatch.setattr(

@@ -25,6 +25,7 @@ from agent_orc.config import (
 )
 from agent_orc.crew.factory import run_skill_once
 from agent_orc.gate import gate_passes, next_gate_backoff
+from agent_orc.providers.agy import is_agy_command
 from agent_orc.schedule import cron_matches, minute_floor, schedule_now, scheduled_agent_names
 from agent_orc.shutdown import OpenCodeSessionRef, ShutdownController
 from agent_orc.worktree import (
@@ -604,9 +605,11 @@ async def _execute_run(
         )
         shutdown.register_worktree(session)
         wt_session = session
+        provider_template = config.providers.get(agent.provider) or []
+        soft_interrupt = is_agy_command(provider_template)
 
         def on_pid(pid: int) -> None:
-            shutdown.register_pid(pid)
+            shutdown.register_pid(pid, soft_interrupt=soft_interrupt)
 
         def on_pid_done(pid: int) -> None:
             shutdown.unregister_pid(pid)

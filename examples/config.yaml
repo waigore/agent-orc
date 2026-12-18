@@ -59,6 +59,16 @@ providers:
       - "{workdir}"
       - -s
       - "{skill}"
+  # Antigravity CLI (agy): -p/--print headless; --dangerously-skip-permissions unattended.
+  # Workdir via process cwd (and $PWD); no --cwd flag. Do not pass interactive hub flags.
+  # On interrupt, agent-orc soft-kills agy with SIGINT then SIGTERM (agy's cancel path),
+  # waits briefly, then SIGKILL the process group.
+  agy:
+    command:
+      - agy
+      - -p
+      - "{prompt}"
+      - --dangerously-skip-permissions
   # Docs: https://opencode.ai/docs/cli/ — `opencode run`; --auto for unattended.
   # Local v2.x has no --dir on run; orchestrator sets process cwd to the worktree.
   # agent-orc binds --session, exports usage on success, then deletes the session.
