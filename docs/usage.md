@@ -49,6 +49,20 @@ uv run agent-orc --repo-root /path/to/project --dump-config   # print consolidat
 
 Startup multi-select (TTY, no `--yes`/`--agents`) defaults to every enabled agent checked.
 
+## Background daemon
+
+From this checkout, [`orc-daemon.sh`](../orc-daemon.sh) backgrounds agent-orc against a target project. **`ORC_REPO_ROOT` is required** (no default). The script uses `.venv/bin/agent-orc` (run `uv sync` first), always passes `--yes`, and stores state under the target: `.orc/agent-orc.pid` and `.orc/logs/daemon.out`.
+
+```bash
+export ORC_REPO_ROOT=/path/to/project
+./orc-daemon.sh start                 # optional extra agent-orc args after start
+./orc-daemon.sh status
+./orc-daemon.sh stop                  # SIGTERM, then SIGHUP if still alive
+./orc-daemon.sh restart
+```
+
+`stop` never sends SIGKILL to the orchestrator (that would skip cleanup and orphan provider CLIs). Wait budget defaults to 60s (`ORC_STOP_WAIT_SECS`). See [Shutdown](#shutdown) for what SIGTERM / SIGHUP do inside agent-orc.
+
 ## Lifecycle
 
 Per **leaf** slot (in parallel, staggered by 5s): gate → optional issue claim → pull → worktree → agent CLI → release claim → delete worktree → cooldown → repeat. `parallel_run` defaults to 1. Cooldown and gate backoff are per slot (defaults 10s, then 10→20→40→60s). Gate misses and claim misses do not count toward `-n`.
