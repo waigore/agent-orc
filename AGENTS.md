@@ -6,7 +6,7 @@ Agent entrypoint for this repo. Keep this file short; put detail in `docs/` and 
 
 - **Purpose**: Independent skill-agent orchestrator — point at a local project repo and run agents from that project’s `.orc/config.*.yaml` and `.agents/skills/`.
 - **Language / runtime**: Python 3.11+
-- **Frameworks / tools**: uv, CrewAI bridge, PyYAML, questionary; provider CLIs (grok, hermes, opencode, agy; optional cursor-agent alias)
+- **Frameworks / tools**: uv, CrewAI bridge, PyYAML, questionary; provider CLIs (grok, hermes, opencode, agy, cmd; optional cursor-agent alias)
 
 ## Quick start commands
 

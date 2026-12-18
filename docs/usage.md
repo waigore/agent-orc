@@ -10,7 +10,7 @@ uv sync --group dev
 
 Or install the package (editable or from a published distribution) so `agent-orc` is on your `PATH`.
 
-Requires `git` and (for shipped example gates / e2e) `gh`. Provider CLIs (`grok` / `hermes` / `opencode` / `agy`) must be on `PATH` when not overridden in the target project’s config. `cursor-agent` is optional (unified Grok Build argv0 after `cursor-agent update --channel grok`).
+Requires `git` and (for shipped example gates / e2e) `gh`. Provider CLIs (`grok` / `hermes` / `opencode` / `agy` / `cmd`) must be on `PATH` when not overridden in the target project’s config. `cursor-agent` is optional (unified Grok Build argv0 after `cursor-agent update --channel grok`).
 
 ## Target project
 
@@ -75,7 +75,7 @@ Worktrees and logs live **under the target project** (typically `.orc/worktrees/
 
 ## Shutdown
 
-Ctrl-C / SIGTERM with running agents: warn and confirm (TTY). Confirm or second Ctrl-C / non-TTY: delete tracked OpenCode sessions (`opencode session delete <id>`), kill agent process groups, and purge worktrees. Exit code **130**. **SIGHUP** (terminal/SSH hangup) always forces the same cleanup with no confirm (exit **129**) — provider CLIs run in their own session, so an unreaped hangup would leave them as PPID-1 orphans. OpenCode runs are started with a bound `--session` id so a restarted OpenCode server cannot respawn a killed agent. For **agy**, kill is soft-first: SIGINT then SIGTERM (agy cancels with `finished_reason: interrupted`), a short grace, then SIGKILL on the process group.
+Ctrl-C / SIGTERM with running agents: warn and confirm (TTY). Confirm or second Ctrl-C / non-TTY: delete tracked OpenCode sessions (`opencode session delete <id>`), kill agent process groups, and purge worktrees. Exit code **130**. **SIGHUP** (terminal/SSH hangup) always forces the same cleanup with no confirm (exit **129**) — provider CLIs run in their own session, so an unreaped hangup would leave them as PPID-1 orphans. OpenCode runs are started with a bound `--session` id so a restarted OpenCode server cannot respawn a killed agent. For **agy** and **cmd**, kill is soft-first: SIGINT then SIGTERM (`agy` cancels with `finished_reason: interrupted`; `cmd` exits 130 cleanly), a short grace, then SIGKILL on the process group.
 
 Startup/config errors: exit **2**. Otherwise **0**, or **1** if a skill loop raised.
 

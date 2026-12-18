@@ -69,6 +69,20 @@ providers:
       - -p
       - "{prompt}"
       - --dangerously-skip-permissions
+  # Command Code CLI (cmd): -p/--print headless; --yolo unattended auto permissions;
+  # --no-session keeps transcripts in-memory; --skip-onboarding and --no-auto-update
+  # avoid interactive/background side effects. Workdir via process cwd (and $PWD).
+  # On interrupt, agent-orc soft-kills cmd with SIGINT (exits 130 cleanly), then SIGTERM,
+  # waits briefly, then SIGKILL the process group.
+  cmd:
+    command:
+      - cmd
+      - -p
+      - "{prompt}"
+      - --yolo
+      - --no-session
+      - --skip-onboarding
+      - --no-auto-update
   # Docs: https://opencode.ai/docs/cli/ — `opencode run`; --auto for unattended.
   # Local v2.x has no --dir on run; orchestrator sets process cwd to the worktree.
   # agent-orc binds --session, exports usage on success, then deletes the session.
