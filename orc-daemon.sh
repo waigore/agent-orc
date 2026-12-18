@@ -113,7 +113,15 @@ cmd_start() {
   fi
 
   # Background job is agent-orc itself (exec), so the pidfile is accurate.
-  nohup "$AGENT_ORC" --repo-root "$ORC_REPO_ROOT" --yes "$@" >>"$DAEMON_LOG" 2>&1 &
+  # setsid starts a new session with no controlling TTY, so closing the
+  # launching terminal does not SIGHUP the orchestrator. nohup alone only
+  # ignores SIGHUP and leaves the TTY attached. Without setsid (non-Linux),
+  # fall back to nohup.
+  if command -v setsid >/dev/null 2>&1; then
+    setsid nohup "$AGENT_ORC" --repo-root "$ORC_REPO_ROOT" --yes "$@" </dev/null >>"$DAEMON_LOG" 2>&1 &
+  else
+    nohup "$AGENT_ORC" --repo-root "$ORC_REPO_ROOT" --yes "$@" </dev/null >>"$DAEMON_LOG" 2>&1 &
+  fi
   local pid=$!
   echo "$pid" >"$PIDFILE"
   disown "$pid" 2>/dev/null || true

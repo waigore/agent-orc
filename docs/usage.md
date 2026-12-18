@@ -51,7 +51,7 @@ Startup multi-select (TTY, no `--yes`/`--agents`) defaults to every enabled agen
 
 ## Background daemon
 
-From this checkout, [`orc-daemon.sh`](../orc-daemon.sh) backgrounds agent-orc against a target project. **`ORC_REPO_ROOT` is required** (no default). The script uses `.venv/bin/agent-orc` (run `uv sync` first), always passes `--yes`, and stores state under the target: `.orc/agent-orc.pid` and `.orc/logs/daemon.out`.
+From this checkout, [`orc-daemon.sh`](../orc-daemon.sh) backgrounds agent-orc against a target project. **`ORC_REPO_ROOT` is required** (no default). The script uses `.venv/bin/agent-orc` (run `uv sync` first), always passes `--yes`, and stores state under the target: `.orc/agent-orc.pid` and `.orc/logs/daemon.out`. The daemon starts in its own session (`setsid`) with stdin on `/dev/null`, so closing the launching terminal does not hang up the orchestrator.
 
 ```bash
 export ORC_REPO_ROOT=/path/to/project
