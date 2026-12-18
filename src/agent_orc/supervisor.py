@@ -11,7 +11,7 @@ from agent_orc.assignment import (
     UNASSIGNED_ISSUE,
     IssueListError,
     IssueOwnership,
-    list_issue_numbers,
+    list_issue_candidates,
     render_agent_prompt,
 )
 from agent_orc.config import (
@@ -455,8 +455,8 @@ async def _leaf_attempt(
     claimed: int | None = None
     if agent.parallel_run > 1 and agent.issues is not None:
         try:
-            numbers = await asyncio.to_thread(
-                list_issue_numbers, agent.issues.command, cwd=repo_root
+            candidates = await asyncio.to_thread(
+                list_issue_candidates, agent.issues.command, cwd=repo_root, owner=owner
             )
         except IssueListError as exc:
             logger.info(
@@ -466,7 +466,7 @@ async def _leaf_attempt(
                 exc,
             )
             return False
-        claimed = await ownership.claim(owner, numbers)
+        claimed = await ownership.claim(owner, candidates.numbers, candidates.roles)
         if claimed is None:
             return False
         issue_label = str(claimed)
@@ -529,8 +529,8 @@ async def _chain_attempt(
         owner = f"{step.name}#{parallel_id}"
         if step.issues is not None:
             try:
-                numbers = await asyncio.to_thread(
-                    list_issue_numbers, step.issues.command, cwd=repo_root
+                candidates = await asyncio.to_thread(
+                    list_issue_candidates, step.issues.command, cwd=repo_root, owner=owner
                 )
             except IssueListError as exc:
                 logger.info(
@@ -541,7 +541,7 @@ async def _chain_attempt(
                     exc,
                 )
                 continue
-            claimed = await ownership.claim(owner, numbers)
+            claimed = await ownership.claim(owner, candidates.numbers, candidates.roles)
             if claimed is None:
                 logger.info(
                     "%s slot %s step %s claim miss; skipping",

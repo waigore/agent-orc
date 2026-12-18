@@ -32,7 +32,7 @@ Background dispatch agents typically receive a prompt line like `Assigned issue:
 - A numeric `N` means treat that as `#n` for the underlying project skill.
 - `none` means the orchestrator did not claim an issue; the agent discovers one candidate using the project’s rules (status labels, priority, judgement).
 
-Orchestrator `issues.command` (when `parallel_run` > 1) is only a **parallel lock** over a pre-ordered list. Discovery with `none` still applies project judgement. Example list scripts: [`examples/scripts/`](../examples/scripts/).
+Orchestrator `issues.command` (when `parallel_run` > 1) is only a **parallel lock** over a pre-ordered list, except that parents listed with open `sub_issues` are never claimed (see [config](config.md)). Discovery with `none` still applies project judgement. Example list scripts: [`examples/scripts/`](../examples/scripts/).
 
 ## Skills and facades
 
