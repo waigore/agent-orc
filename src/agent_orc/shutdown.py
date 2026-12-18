@@ -6,6 +6,7 @@ import logging
 import os
 import signal
 import sys
+import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -15,6 +16,9 @@ from agent_orc.worktree import WorktreeSession, delete_worktree
 
 logger = logging.getLogger("agent_orc.shutdown")
 
+# agy exits on SIGINT/SIGTERM in ~0.3s (finished_reason interrupted); wait before SIGKILL.
+_AGY_SOFT_KILL_GRACE_SECONDS = 2.0
+
 
 @dataclass(frozen=True)
 class OpenCodeSessionRef:
@@ -23,20 +27,32 @@ class OpenCodeSessionRef:
     binary: str = "opencode"
 
 
+@dataclass(frozen=True)
+class ChildProcessRef:
+    """Tracked provider CLI (process-group leader from start_new_session)."""
+
+    pid: int
+    soft_interrupt: bool = False
+
+
 @dataclass
 class ShutdownController:
     confirm_fn: Callable[[str], bool] | None = None
     active_pids: set[int] = field(default_factory=set)
+    active_children: dict[int, ChildProcessRef] = field(default_factory=dict)
     active_worktrees: list[WorktreeSession] = field(default_factory=list)
     active_opencode_sessions: list[OpenCodeSessionRef] = field(default_factory=list)
+    soft_kill_grace_seconds: float = _AGY_SOFT_KILL_GRACE_SECONDS
     _force_count: int = 0
     shutting_down: bool = False
 
-    def register_pid(self, pid: int) -> None:
+    def register_pid(self, pid: int, *, soft_interrupt: bool = False) -> None:
         self.active_pids.add(pid)
+        self.active_children[pid] = ChildProcessRef(pid=pid, soft_interrupt=soft_interrupt)
 
     def unregister_pid(self, pid: int) -> None:
         self.active_pids.discard(pid)
+        self.active_children.pop(pid, None)
 
     def register_worktree(self, session: WorktreeSession) -> None:
         self.active_worktrees.append(session)
@@ -97,18 +113,70 @@ class ShutdownController:
         for ref in list(self.active_opencode_sessions):
             delete_opencode_session(ref.session_id, cwd=ref.cwd, binary=ref.binary)
             self.unregister_opencode_session(ref.session_id)
-        for pid in list(self.active_pids):
-            try:
-                os.killpg(pid, signal.SIGKILL)
-            except (ProcessLookupError, PermissionError, OSError):
-                try:
-                    os.kill(pid, signal.SIGKILL)
-                except (ProcessLookupError, PermissionError, OSError):
-                    pass
-            self.active_pids.discard(pid)
+        self._kill_children()
         for session in list(self.active_worktrees):
             delete_worktree(session)
             self.unregister_worktree(session)
+
+    def _kill_children(self) -> None:
+        """
+        Kill tracked provider process groups.
+
+        agy treats SIGINT and SIGTERM as a clean interrupt (result ERROR /
+        finished_reason interrupted, exit 1). Send those first for soft_interrupt
+        children, wait briefly, then SIGKILL the group so orphans do not linger.
+        Other providers get SIGKILL immediately (unchanged).
+        """
+        soft = [c for c in self.active_children.values() if c.soft_interrupt]
+        hard = [c for c in self.active_children.values() if not c.soft_interrupt]
+
+        for child in soft:
+            # agy: SIGINT and SIGTERM both cancel (finished_reason interrupted).
+            _signal_process_group(child.pid, signal.SIGINT)
+            if _pid_alive(child.pid):
+                _signal_process_group(child.pid, signal.SIGTERM)
+
+        if soft:
+            deadline = time.monotonic() + max(0.0, self.soft_kill_grace_seconds)
+            while time.monotonic() < deadline:
+                if not any(_pid_alive(c.pid) for c in soft):
+                    break
+                time.sleep(0.05)
+
+        hard_pids = {c.pid for c in hard}
+        for child in soft + hard:
+            if child.pid in hard_pids or _pid_alive(child.pid):
+                _signal_process_group(child.pid, signal.SIGKILL)
+            self.active_pids.discard(child.pid)
+            self.active_children.pop(child.pid, None)
+
+        # Any pid registered without a ChildProcessRef (legacy / tests).
+        for pid in list(self.active_pids):
+            _signal_process_group(pid, signal.SIGKILL)
+            self.active_pids.discard(pid)
+            self.active_children.pop(pid, None)
+
+
+def _pid_alive(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    except OSError:
+        return False
+    return True
+
+
+def _signal_process_group(pid: int, sig: signal.Signals) -> None:
+    try:
+        os.killpg(pid, sig)
+    except (ProcessLookupError, PermissionError, OSError):
+        try:
+            os.kill(pid, sig)
+        except (ProcessLookupError, PermissionError, OSError):
+            pass
 
 
 def _default_confirm(message: str) -> bool:
