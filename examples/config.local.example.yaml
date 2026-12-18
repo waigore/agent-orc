@@ -30,6 +30,8 @@
 #     command: ["opencode", "run", "--auto", "{prompt}"]
 #   agy:
 #     command: ["agy", "-p", "{prompt}", "--dangerously-skip-permissions"]
+#   cmd:
+#     command: ["cmd", "-p", "{prompt}", "--yolo", "--no-session", "--skip-onboarding", "--no-auto-update"]
 #
 # Env substitution (any string leaf after merge): ${VAR} or ${VAR:-default}.
 # Unset ${VAR} without a default fails config load. Literals need no env.

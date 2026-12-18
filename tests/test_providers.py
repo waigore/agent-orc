@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from agent_orc.providers import is_agy_command, render_command
+from agent_orc.providers import is_agy_command, is_cmd_command, render_command
 
 
 def test_render_substitutions() -> None:
@@ -25,3 +25,10 @@ def test_is_agy_command() -> None:
     assert is_agy_command(["/usr/local/bin/agy", "-p", "hi"])
     assert not is_agy_command(["grok", "-p", "hi"])
     assert not is_agy_command([])
+
+
+def test_is_cmd_command() -> None:
+    assert is_cmd_command(["cmd", "-p", "hi", "--yolo", "--no-session"])
+    assert is_cmd_command(["/home/linuxbrew/.linuxbrew/bin/cmd", "-p", "hi"])
+    assert not is_cmd_command(["grok", "-p", "hi"])
+    assert not is_cmd_command([])

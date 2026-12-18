@@ -1,5 +1,6 @@
 from agent_orc.providers.agy import is_agy_command
 from agent_orc.providers.base import render_command
+from agent_orc.providers.cmd import is_cmd_command
 from agent_orc.providers.grok import ensure_output_format_json, is_grok_command
 from agent_orc.providers.hermes import (
     ensure_usage_file,
@@ -20,6 +21,7 @@ __all__ = [
     "ensure_usage_file",
     "export_session",
     "is_agy_command",
+    "is_cmd_command",
     "is_grok_command",
     "is_hermes_command",
     "is_opencode_command",
