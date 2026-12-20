@@ -1,6 +1,13 @@
 from __future__ import annotations
 
-from agent_orc.providers import is_agy_command, is_cmd_command, render_command
+from agent_orc.providers import (
+    DEFAULT_MAX_TURNS,
+    command_has_max_turns,
+    ensure_max_turns,
+    is_agy_command,
+    is_cmd_command,
+    render_command,
+)
 
 
 def test_render_substitutions() -> None:
@@ -32,3 +39,21 @@ def test_is_cmd_command() -> None:
     assert is_cmd_command(["/home/linuxbrew/.linuxbrew/bin/cmd", "-p", "hi"])
     assert not is_cmd_command(["grok", "-p", "hi"])
     assert not is_cmd_command([])
+
+
+def test_cmd_ensure_max_turns() -> None:
+    base = ["cmd", "-p", "hi", "--yolo", "--no-session"]
+    assert not command_has_max_turns(base)
+    assert ensure_max_turns(base) == base + ["--max-turns", str(DEFAULT_MAX_TURNS)]
+    assert DEFAULT_MAX_TURNS == 200
+
+    with_flag = base + ["--max-turns", "250"]
+    assert command_has_max_turns(with_flag)
+    assert ensure_max_turns(with_flag) == with_flag
+
+    with_eq = base + ["--max-turns=500"]
+    assert command_has_max_turns(with_eq)
+    assert ensure_max_turns(with_eq) == with_eq
+
+    grok = ["grok", "-p", "hi"]
+    assert ensure_max_turns(grok) == grok

@@ -49,7 +49,7 @@ Shipped example defaults (see [`examples/config.yaml`](../examples/config.yaml))
 | cursor | `cursor-agent` (optional; same unified CLI after `cursor-agent update --channel grok`) | same argv shape as `grok` |
 | hermes | `hermes` ([CLI](https://hermes-agent.nousresearch.com/docs/reference/cli-commands)) | `-z {prompt} --yolo --in {workdir} -s {skill}` (also process cwd; do not pass Hermes `-w`/`--worktree`) |
 | agy | `agy` (Antigravity CLI) | `-p {prompt} --dangerously-skip-permissions` (workdir via process cwd **and** `$PWD`; no `--cwd` flag) |
-| cmd | `cmd` ([Command Code](https://commandcode.ai/docs)) | `-p {prompt} --yolo --no-session --skip-onboarding --no-auto-update` (workdir via process cwd **and** `$PWD`; no `--cwd` flag) |
+| cmd | `cmd` ([Command Code](https://commandcode.ai/docs)) | `-p {prompt} --yolo --no-session --skip-onboarding --no-auto-update --max-turns 200` (workdir via process cwd **and** `$PWD`; no `--cwd` flag) |
 | opencode | `opencode` | `run --auto {prompt}` (workdir via process cwd **and** `$PWD`; OpenCode reads `$PWD`, not only `getcwd()`; no `--dir` on local v2.1.x) |
 | opencode-qwen38-max | `opencode` | `run --auto --model opencode-go/qwen3.8-max {prompt}` ([OpenCode Go](https://opencode.ai/docs/go/)) |
 | opencode-deepseek-v41-flash | `opencode` | `run --auto --model opencode-go/deepseek-v4.1-flash {prompt}` |
@@ -64,7 +64,7 @@ Grok / cursor-agent: when `--output-format` is missing, agent-orc injects `--out
 
 agy: headless `-p` / `--print` plus `--dangerously-skip-permissions` for unattended tool use (same role as grok `--always-approve` / hermes `--yolo` / opencode `--auto`). On forced shutdown, agent-orc soft-interrupts agy process groups with **SIGINT** then **SIGTERM** (agy's documented cancel path: result `ERROR` / `finished_reason: interrupted`), waits briefly, then **SIGKILL** the group. Other providers still get SIGKILL immediately.
 
-cmd: Command Code headless `-p` / `--print` plus `--yolo` for unattended auto permissions, `--no-session` (in-memory only, no persisted `.jsonl` transcript), `--skip-onboarding`, and `--no-auto-update`. On forced shutdown, agent-orc soft-interrupts `cmd` process groups with **SIGINT** (exits cleanly with code 130) then **SIGTERM**, waits briefly, then **SIGKILL** the group as a fallback.
+cmd: Command Code headless `-p` / `--print` plus `--yolo` for unattended auto permissions, `--no-session` (in-memory only, no persisted `.jsonl` transcript), `--skip-onboarding`, and `--no-auto-update`. When `--max-turns` is missing, agent-orc injects `--max-turns 200`. If `cmd` exits with code `8` (`EXIT_MAX_TURNS_REACHED`), agent-orc restarts it in the same worktree with a continuation prompt (up to 5 total iterations). On forced shutdown, agent-orc soft-interrupts `cmd` process groups with **SIGINT** (exits cleanly with code 130) then **SIGTERM**, waits briefly, then **SIGKILL** the group as a fallback.
 
 Example agent→provider mapping: planner → `opencode-qwen38-max`; verify → `opencode-deepseek-v41-flash`; other sample agents → `grok`.
 

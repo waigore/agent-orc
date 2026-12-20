@@ -31,7 +31,7 @@
 #   agy:
 #     command: ["agy", "-p", "{prompt}", "--dangerously-skip-permissions"]
 #   cmd:
-#     command: ["cmd", "-p", "{prompt}", "--yolo", "--no-session", "--skip-onboarding", "--no-auto-update"]
+#     command: ["cmd", "-p", "{prompt}", "--yolo", "--no-session", "--skip-onboarding", "--no-auto-update", "--max-turns", "200"]
 #
 # Env substitution (any string leaf after merge): ${VAR} or ${VAR:-default}.
 # Unset ${VAR} without a default fails config load. Literals need no env.

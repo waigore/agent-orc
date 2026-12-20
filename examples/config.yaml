@@ -83,6 +83,8 @@ providers:
       - --no-session
       - --skip-onboarding
       - --no-auto-update
+      - --max-turns
+      - "200"
   # Docs: https://opencode.ai/docs/cli/ — `opencode run`; --auto for unattended.
   # Local v2.x has no --dir on run; orchestrator sets process cwd to the worktree.
   # agent-orc binds --session, exports usage on success, then deletes the session.
