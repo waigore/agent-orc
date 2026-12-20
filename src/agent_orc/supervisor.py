@@ -26,7 +26,12 @@ from agent_orc.config import (
 from agent_orc.crew.factory import run_skill_once
 from agent_orc.gate import gate_passes, next_gate_backoff
 from agent_orc.providers.agy import is_agy_command
-from agent_orc.providers.cmd import is_cmd_command
+from agent_orc.providers.cmd import (
+    EXIT_MAX_TURNS_REACHED,
+    MAX_CONTINUATION_ITERATIONS,
+    build_continuation_prompt,
+    is_cmd_command,
+)
 from agent_orc.schedule import cron_matches, minute_floor, schedule_now, scheduled_agent_names
 from agent_orc.shutdown import OpenCodeSessionRef, ShutdownController
 from agent_orc.worktree import (
@@ -631,24 +636,51 @@ async def _execute_run(
         def on_opencode_session_done(session_id: str) -> None:
             shutdown.unregister_opencode_session(session_id)
 
-        running = replace(
-            agent,
-            prompt=render_agent_prompt(agent.prompt, parallel_id=parallel_id, issue=issue_label),
-        )
-        code = await asyncio.to_thread(
-            run_skill_once,
-            running,
-            config,
-            workdir=session.path,
-            logs_dir=logs_dir,
-            repo_root=repo_root,
-            on_pid=on_pid,
-            on_pid_done=on_pid_done,
-            on_opencode_session=on_opencode_session,
-            on_opencode_session_done=on_opencode_session_done,
-            parallel_id=parallel_id,
-            issue=issue_label,
-        )
+        base_prompt = render_agent_prompt(agent.prompt, parallel_id=parallel_id, issue=issue_label)
+        is_cmd = is_cmd_command(provider_template)
+        max_iterations = MAX_CONTINUATION_ITERATIONS if is_cmd else 1
+        code = 1
+        for iteration in range(1, max_iterations + 1):
+            prompt = (
+                base_prompt
+                if iteration == 1
+                else build_continuation_prompt(
+                    base_prompt,
+                    iteration=iteration,
+                    max_iterations=max_iterations,
+                )
+            )
+            running = replace(agent, prompt=prompt)
+            code = await asyncio.to_thread(
+                run_skill_once,
+                running,
+                config,
+                workdir=session.path,
+                logs_dir=logs_dir,
+                repo_root=repo_root,
+                on_pid=on_pid,
+                on_pid_done=on_pid_done,
+                on_opencode_session=on_opencode_session,
+                on_opencode_session_done=on_opencode_session_done,
+                parallel_id=parallel_id,
+                issue=issue_label,
+            )
+            if (
+                is_cmd
+                and code == EXIT_MAX_TURNS_REACHED
+                and iteration < max_iterations
+                and not shutdown.shutting_down
+            ):
+                logger.info(
+                    "%s slot %s hit cmd max turns (exit %s); continuing (iteration %s/%s)",
+                    agent.name,
+                    parallel_id,
+                    code,
+                    iteration + 1,
+                    max_iterations,
+                )
+                continue
+            break
         if code != 0:
             logger.error("%s slot %s run exited %s", agent.name, parallel_id, code)
         else:

@@ -15,6 +15,7 @@ from agent_orc.crew.tools import ProviderCliTool, run_provider_command
 from agent_orc.logging_setup import agent_run_log_path
 from agent_orc.messaging import publish
 from agent_orc.providers import render_command
+from agent_orc.providers.cmd import ensure_max_turns
 from agent_orc.providers.grok import ensure_output_format_json, is_grok_command
 from agent_orc.providers.hermes import (
     ensure_usage_file,
@@ -53,6 +54,7 @@ def build_crew(
         skill=agent_cfg.skill,
     )
     command, session_id = bind_session(command)
+    command = ensure_max_turns(command)
     tool = ProviderCliTool(
         command=command,
         workdir=str(workdir),
