@@ -12,7 +12,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from agent_orc.providers.opencode import delete_session as delete_opencode_session
-from agent_orc.worktree import WorktreeSession, delete_worktree
+from agent_orc.worktree import WorktreeSession, delete_worktree, worktree_has_unfinished_work
 
 logger = logging.getLogger("agent_orc.shutdown")
 
@@ -115,7 +115,14 @@ class ShutdownController:
             self.unregister_opencode_session(ref.session_id)
         self._kill_children()
         for session in list(self.active_worktrees):
-            delete_worktree(session)
+            if session.preserve_unfinished and worktree_has_unfinished_work(session):
+                logger.info(
+                    "preserving unfinished worktree %s (branch %s)",
+                    session.path,
+                    session.branch,
+                )
+            else:
+                delete_worktree(session)
             self.unregister_worktree(session)
 
     def _kill_children(self) -> None:

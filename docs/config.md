@@ -38,6 +38,7 @@ Primary use case: provider `--model` strings (and other argv/path/prompt values)
 - `pull_before_run` / `default_branch`: `git pull` before each worktree.
 - `max_continuations` (default **4**, integer `>= 0`): how many times a `cmd` / `commandcode` run restarts in the same worktree after exiting with code `8` (`EXIT_MAX_TURNS_REACHED`). Total iterations = `1 + max_continuations` (default `5`). `0` disables continuations.
 - `max_no_progress_continuations` (default **2**, integer `>= 0`): bail out early when this many consecutive exit-`8` iterations leave the worktree fingerprint (`HEAD`, `git diff HEAD`, and non-ignored untracked file contents) unchanged. `0` disables the check.
+- `preserve_unfinished_work` (default **true**): keep a slot worktree that still has uncommitted files or commits that are not on a remote (or, with no remotes, commits ahead of the orchestrator checkout). The next run of that slot resumes the same checkout. Set `false` to delete every worktree after the run or a forced shutdown.
 
 ## Providers
 
@@ -109,14 +110,17 @@ Each timing and continuation key falls back to the orchestrator value on its own
 | `gate_backoff_max_seconds` | `orchestrator.gate_backoff_max_seconds` |
 | `max_continuations` | `orchestrator.max_continuations` |
 | `max_no_progress_continuations` | `orchestrator.max_no_progress_continuations` |
+| `preserve_unfinished_work` | `orchestrator.preserve_unfinished_work` |
 
-Timing values are numbers `>= 0`; `max_continuations` and `max_no_progress_continuations` are integers `>= 0` (applies to `cmd` / `commandcode` leaf agents and chain steps). Setting one key does not change the others.
+Timing values are numbers `>= 0`; `max_continuations` and `max_no_progress_continuations` are integers `>= 0` (applies to `cmd` / `commandcode` leaf agents and chain steps). `preserve_unfinished_work` is a boolean. Setting one key does not change the others.
 
 **Skills:** `skill` names must resolve in the **target project** (typically `.agents/skills/<skill>/` with native facades). agent-orc does not ship those skills.
 
 **Gate:** exit code **0** = pass (run agent); non-zero = miss. Omit `gate` → always pass. Stdout ignored. Composites and leaf steps may each have a gate (see chains below).
 
 **parallel_run:** integer **>= 1**. Omitted means **1** (one loop, no issue claim on leaves). Above 1, that many slots run. Each slot keeps its own cooldown and gate backoff. `-n` counts per slot (one full chain pass for composites).
+
+**preserve_unfinished_work:** optional boolean. Omitted means the orchestrator value (default **true**). When true, a worktree with uncommitted files or commits that are not on a remote is kept after the run or a forced shutdown. The next run of that same slot resumes the checkout with a continuation prompt, and restores the issue recorded for that worktree when the slot claims issues. A schedule slot resumes such a worktree at daemon start instead of waiting for the next cron tick. Set `false` on a leaf or chain step to always delete that slot’s worktree.
 
 **issues.command:** optional on **leaves** (and chain steps). Prints a JSON array of objects with `number`, the same shape as `gh issue list --json number`. Each object may also carry `sub_issues`: its direct GitHub sub-issues as `[{"number": N, "state": "OPEN"|"CLOSED"}]` (state is case-insensitive). An issue with no or empty `sub_issues` is a leaf. A parent with any open sub-issue is dropped from the candidates; a parent whose sub-issues are all closed stays eligible (only direct children are checked). Sibling leaves remain claimable by different slots in parallel. Each keep/drop decision for a parent or a listed sub-issue, and each claim or ownership skip for them, is logged with its reason. For standalone leaves, used only when `parallel_run` > 1. After the gate passes, the slot claims the **first free eligible number in that list order** that no slot in this process owns. No free number is a claim miss: same backoff as a gate miss, no worktree, and it does not count toward `-n`. The map lives in memory for this process only. Prompt placeholders `{parallel_id}` and `{issue}` are always filled (`issue` is `none` when nothing was claimed).
 
@@ -134,7 +138,7 @@ Named leaves may also run standalone. The same leaf listed alone and inside a ch
 Per composite slot iteration:
 
 1. Composite gate — miss → backoff (does not count toward `-n`).
-2. For each step in order: step gate miss or issue claim miss → **skip** that step and continue; otherwise new worktree → run → cleanup. Step failure keeps going. After a step that ran, apply that step’s cooldown.
+2. For each step in order: step gate miss or issue claim miss → **skip** that step and continue; otherwise resume that step’s unfinished worktree or create a new one → run → keep the worktree when it still has unfinished work and `preserve_unfinished_work` is true, otherwise delete it. Step failure keeps going. After a step that ran, apply that step’s cooldown.
 3. After all steps: apply the composite’s cooldown, then count **one** `-n` pass (even if every step was skipped or failed).
 
 Composites must not set `issues` at the chain level; only steps claim issues. When a step has `issues`, it claims whenever present (including inside a `parallel_run: 1` composite).

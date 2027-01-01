@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import logging
 import os
+import re
 import shutil
 import subprocess
 from dataclasses import dataclass
@@ -12,6 +14,9 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 logger = logging.getLogger("agent_orc.worktree")
+
+_STAMP_RE = re.compile(r"^\d{8}T\d{12}Z$")
+_RESUME_META_SUFFIX = ".orc-resume.json"
 
 
 class WorktreeError(Exception):
@@ -23,6 +28,7 @@ class WorktreeSession:
     path: Path
     branch: str
     repo_root: Path
+    preserve_unfinished: bool = False
 
 
 def _run_git(
@@ -73,6 +79,126 @@ def create_worktree(
     return WorktreeSession(path=path, branch=branch, repo_root=repo_root)
 
 
+def resume_meta_path(session: WorktreeSession) -> Path:
+    """Sidecar beside the worktree so resume metadata does not dirty git status."""
+    return session.path.parent / f"{session.path.name}{_RESUME_META_SUFFIX}"
+
+
+def write_resume_issue(session: WorktreeSession, issue: str) -> None:
+    path = resume_meta_path(session)
+    path.write_text(json.dumps({"issue": issue}) + "\n", encoding="utf-8")
+
+
+def read_resume_issue(session: WorktreeSession) -> str | None:
+    path = resume_meta_path(session)
+    if not path.is_file():
+        return None
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return None
+    if not isinstance(data, dict):
+        return None
+    issue = data.get("issue")
+    if not isinstance(issue, str) or not issue:
+        return None
+    return issue
+
+
+def _delete_resume_meta(session: WorktreeSession) -> None:
+    path = resume_meta_path(session)
+    try:
+        path.unlink(missing_ok=True)
+    except OSError:
+        logger.warning("failed to remove resume metadata %s", path)
+
+
+def worktree_has_unfinished_work(session: WorktreeSession) -> bool:
+    """True when the worktree has uncommitted files or commits not yet on a remote/base."""
+    path = session.path
+    if not path.exists():
+        return False
+    status = _run_git(["status", "--porcelain"], cwd=path, check=False)
+    if status.returncode != 0:
+        return True
+    if status.stdout.strip():
+        return True
+    remotes = _run_git(["remote"], cwd=path, check=False)
+    if remotes.returncode != 0:
+        return True
+    if remotes.stdout.strip():
+        unpushed = _run_git(
+            ["log", "--oneline", "HEAD", "--not", "--remotes"],
+            cwd=path,
+            check=False,
+        )
+        if unpushed.returncode != 0:
+            return True
+        return bool(unpushed.stdout.strip())
+    base = _run_git(["rev-parse", "HEAD"], cwd=session.repo_root, check=False)
+    if base.returncode != 0 or not base.stdout.strip():
+        return True
+    ahead = _run_git(
+        ["log", "--oneline", "HEAD", "--not", base.stdout.strip()],
+        cwd=path,
+        check=False,
+    )
+    if ahead.returncode != 0:
+        return True
+    return bool(ahead.stdout.strip())
+
+
+def _existing_slot_session(
+    path: Path,
+    *,
+    prefix: str,
+    safe: str,
+    repo_root: Path,
+) -> WorktreeSession | None:
+    stamp = path.name[len(prefix) :]
+    if not _STAMP_RE.fullmatch(stamp):
+        return None
+    top = _run_git(["rev-parse", "--show-toplevel"], cwd=path, check=False)
+    if top.returncode != 0:
+        return None
+    if Path(top.stdout.strip()).resolve() != path.resolve():
+        return None
+    return WorktreeSession(
+        path=path,
+        branch=f"orc/{safe}/{stamp}",
+        repo_root=repo_root,
+        preserve_unfinished=True,
+    )
+
+
+def find_resumable_worktree(
+    worktrees_dir: Path,
+    worktree_key: str,
+    repo_root: Path,
+) -> WorktreeSession | None:
+    """Return the newest unfinished worktree for this slot, if one still exists."""
+    if not worktrees_dir.is_dir():
+        return None
+    safe = worktree_key.replace("/", "-")
+    prefix = f"{safe}-"
+    candidates = sorted(
+        (
+            path
+            for path in worktrees_dir.iterdir()
+            if path.is_dir() and path.name.startswith(prefix)
+        ),
+        key=lambda path: path.name,
+        reverse=True,
+    )
+    for path in candidates:
+        session = _existing_slot_session(path, prefix=prefix, safe=safe, repo_root=repo_root)
+        if session is None:
+            continue
+        if worktree_has_unfinished_work(session):
+            return session
+    return None
+
+
 def delete_worktree(session: WorktreeSession | None) -> None:
     if session is None:
         return
@@ -90,6 +216,7 @@ def delete_worktree(session: WorktreeSession | None) -> None:
             _run_git(["worktree", "prune"], cwd=repo_root, check=False)
     if branch:
         _run_git(["branch", "-D", branch], cwd=repo_root, check=False)
+    _delete_resume_meta(session)
     logger.info("deleted worktree %s (branch %s)", path, branch)
 
 

@@ -65,17 +65,17 @@ export ORC_REPO_ROOT=/path/to/project
 
 ## Lifecycle
 
-Per **leaf** slot (in parallel, staggered by 5s): gate → optional issue claim → pull → worktree → agent CLI → release claim → delete worktree → cooldown → repeat. `parallel_run` defaults to 1. Cooldown and gate backoff are per slot (defaults 10s, then 10→20→40→60s). Gate misses and claim misses do not count toward `-n`.
+Per **leaf** slot (in parallel, staggered by 5s): gate → optional issue claim → pull → resume an unfinished worktree for that slot or create one → agent CLI → release claim → keep the worktree when it still has unfinished work, otherwise delete it → cooldown → repeat. `parallel_run` defaults to 1. Cooldown and gate backoff are per slot (defaults 10s, then 10→20→40→60s). Gate misses and claim misses do not count toward `-n`.
 
-Per **composite** slot: composite gate (miss → backoff, no `-n`) → for each step in order: step gate/claim miss → skip; else worktree → run → step cooldown → next step (failures continue) → composite cooldown → count one `-n` pass. Composites run as their own slots alongside other agents.
+Per **composite** slot: composite gate (miss → backoff, no `-n`) → for each step in order: step gate/claim miss → skip; else resume or create that step’s worktree → run → keep unfinished work or delete the worktree → step cooldown → next step (failures continue) → composite cooldown → count one `-n` pass. Composites run as their own slots alongside other agents.
 
-Per **schedule-only** slot (agent listed under `schedules:`): poll cron in `orchestrator.timezone` (default `Asia/Hong_Kong`) → on a due minute, one leaf run or chain pass → skip missed ticks if the run overruns → wait for the next match. No cooldown loop. The sample planner uses `schedules.hourly-planner` (`0 * * * *`).
+Per **schedule-only** slot (agent listed under `schedules:`): if that slot still has an unfinished worktree, resume it at daemon start; otherwise poll cron in `orchestrator.timezone` (default `Asia/Hong_Kong`) → on a due minute, one leaf run or chain pass → skip missed ticks if the run overruns → wait for the next match. No cooldown loop. The sample planner uses `schedules.hourly-planner` (`0 * * * *`).
 
-Worktrees and logs live **under the target project** (typically `.orc/worktrees/`, `.orc/logs/`).
+Worktrees and logs live **under the target project** (typically `.orc/worktrees/`, `.orc/logs/`). `preserve_unfinished_work` defaults to **true**: unfinished checkouts stay on disk (with a sidecar `.orc-resume.json` recording the assigned issue) so the next daemon start can continue extensive edits. A clean worktree whose commits are already on a remote is deleted, including its `orc/…` branch. Set `preserve_unfinished_work: false` to restore always-delete cleanup.
 
 ## Shutdown
 
-Ctrl-C / SIGTERM with running agents: warn and confirm (TTY). Confirm or second Ctrl-C / non-TTY: delete tracked OpenCode sessions (`opencode session delete <id>`), kill agent process groups, and purge worktrees. Exit code **130**. **SIGHUP** (terminal/SSH hangup) always forces the same cleanup with no confirm (exit **129**) — provider CLIs run in their own session, so an unreaped hangup would leave them as PPID-1 orphans. OpenCode runs are started with a bound `--session` id so a restarted OpenCode server cannot respawn a killed agent. For **agy** and **cmd**, kill is soft-first: SIGINT then SIGTERM (`agy` cancels with `finished_reason: interrupted`; `cmd` exits 130 cleanly), a short grace, then SIGKILL on the process group.
+Ctrl-C / SIGTERM with running agents: warn and confirm (TTY). Confirm or second Ctrl-C / non-TTY: delete tracked OpenCode sessions (`opencode session delete <id>`), kill agent process groups, and delete tracked worktrees. A worktree that still has unfinished work is kept when `preserve_unfinished_work` is true (the default). Exit code **130**. **SIGHUP** (terminal/SSH hangup) always forces the same cleanup with no confirm (exit **129**) — provider CLIs run in their own session, so an unreaped hangup would leave them as PPID-1 orphans. OpenCode runs are started with a bound `--session` id so a restarted OpenCode server cannot respawn a killed agent. For **agy** and **cmd**, kill is soft-first: SIGINT then SIGTERM (`agy` cancels with `finished_reason: interrupted`; `cmd` exits 130 cleanly), a short grace, then SIGKILL on the process group. The next daemon start resumes any kept unfinished worktree for that slot.
 
 Startup/config errors: exit **2**. Otherwise **0**, or **1** if a skill loop raised.
 
@@ -104,5 +104,5 @@ Usage smoke (`tests/e2e/test_usage_smoke.py`): one trivial prompt per installed 
 
 1. In a project that has skills + `.orc/`: copy [`examples/config.local.example.yaml`](../examples/config.local.example.yaml) → `.orc/config.local.yaml` if needed; point one agent at a real CLI.
 2. `uv run agent-orc --repo-root /path/to/project -n 1 --agents issue-workflow-review-agent`
-3. Confirm a worktree under the project’s `.orc/worktrees/` during the run, gone after.
-4. Ctrl-C mid-run → confirm → processes and worktrees cleared.
+3. Confirm a worktree under the project’s `.orc/worktrees/` during the run. After a clean finished run it is gone; unfinished edits stay for the next start.
+4. Ctrl-C mid-run → confirm → processes stop; unfinished worktrees stay when `preserve_unfinished_work` is true.

@@ -90,6 +90,7 @@ class AgentConfig:
     gate_backoff_max_seconds: float | None = None
     max_continuations: int | None = None
     max_no_progress_continuations: int | None = None
+    preserve_unfinished_work: bool | None = None
     chain: list[AgentConfig] | None = None
 
 
@@ -119,6 +120,7 @@ class OrchestratorConfig:
     default_branch: str = "main"
     max_continuations: int = DEFAULT_MAX_CONTINUATIONS
     max_no_progress_continuations: int = DEFAULT_MAX_NO_PROGRESS_CONTINUATIONS
+    preserve_unfinished_work: bool = True
 
 
 @dataclass
@@ -185,6 +187,25 @@ def resolved_max_no_progress_continuations(agent: AgentConfig, orch: Orchestrato
     if agent.max_no_progress_continuations is None:
         return orch.max_no_progress_continuations
     return agent.max_no_progress_continuations
+
+
+def _parse_bool(value: Any, label: str) -> bool:
+    if not isinstance(value, bool):
+        raise ConfigError(f"{label} must be a boolean")
+    return value
+
+
+def _optional_bool(body: dict[str, Any], key: str, label: str) -> bool | None:
+    if key not in body or body[key] is None:
+        return None
+    return _parse_bool(body[key], label)
+
+
+def resolved_preserve_unfinished_work(agent: AgentConfig, orch: OrchestratorConfig) -> bool:
+    """Keep and later resume a worktree that still has unfinished edits."""
+    if agent.preserve_unfinished_work is None:
+        return orch.preserve_unfinished_work
+    return agent.preserve_unfinished_work
 
 
 def resolved_cooldown_seconds(agent: AgentConfig, orch: OrchestratorConfig) -> float:
@@ -256,6 +277,10 @@ def _parse_orchestrator(raw: dict[str, Any]) -> OrchestratorConfig:
         max_no_progress_continuations=_non_negative_int(
             raw.get("max_no_progress_continuations", DEFAULT_MAX_NO_PROGRESS_CONTINUATIONS),
             "orchestrator.max_no_progress_continuations",
+        ),
+        preserve_unfinished_work=_parse_bool(
+            raw.get("preserve_unfinished_work", True),
+            "orchestrator.preserve_unfinished_work",
         ),
     )
 
@@ -332,6 +357,9 @@ def _parse_leaf_agent(
             "max_no_progress_continuations",
             f"{path}.max_no_progress_continuations",
         ),
+        preserve_unfinished_work=_optional_bool(
+            body, "preserve_unfinished_work", f"{path}.preserve_unfinished_work"
+        ),
         chain=None,
     )
 
@@ -356,6 +384,7 @@ def _copy_leaf_as_step(composite_name: str, ref: str, leaf: AgentConfig) -> Agen
         gate_backoff_max_seconds=leaf.gate_backoff_max_seconds,
         max_continuations=leaf.max_continuations,
         max_no_progress_continuations=leaf.max_no_progress_continuations,
+        preserve_unfinished_work=leaf.preserve_unfinished_work,
         chain=None,
     )
 

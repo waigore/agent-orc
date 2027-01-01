@@ -87,6 +87,41 @@ class IssueOwnership:
                     )
             return None
 
+    async def claim_number(
+        self,
+        owner: str,
+        number: int,
+        roles: Mapping[int, str] | None = None,
+    ) -> bool:
+        """Claim one specific issue. False when another slot already owns it."""
+        roles = roles or {}
+        async with self._lock:
+            holder = self._owners.get(number)
+            if holder is None or holder == owner:
+                self._owners[number] = owner
+                role = roles.get(number)
+                if role:
+                    logger.info("claimed issue %s (%s) for %s", number, role, owner)
+                else:
+                    logger.info("claimed issue %s for %s", number, owner)
+                return True
+            if number in roles:
+                logger.info(
+                    "skipped issue %s (%s) for %s: owned by %s",
+                    number,
+                    roles[number],
+                    owner,
+                    holder,
+                )
+            else:
+                logger.info(
+                    "skipped issue %s for %s: owned by %s",
+                    number,
+                    owner,
+                    holder,
+                )
+            return False
+
     async def release(self, owner: str) -> None:
         """Drop every issue owned by this slot. Safe when the slot owns nothing."""
         async with self._lock:

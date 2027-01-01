@@ -73,6 +73,7 @@ def _write_chain_config(
             "repo_root": ".",
             "pull_before_run": False,
             "default_branch": "main",
+            "preserve_unfinished_work": False,
         },
         "providers": {
             "fake": {
@@ -1666,3 +1667,233 @@ async def test_cmd_no_progress_zero_disables_bailout(
     )
     assert code == 0
     assert len(calls) == 5
+
+
+@pytest.mark.asyncio
+async def test_unfinished_worktree_is_preserved_and_resumed(
+    temp_git_repo: Path, fake_cli: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cfg_dir = temp_git_repo / ".orc"
+    write_test_config(
+        cfg_dir,
+        fake_cli=fake_cli,
+        agents=["project-planner-agent"],
+        cooldown=0,
+        stagger=0,
+        preserve_unfinished_work=True,
+    )
+    config = load_config(cfg_dir)
+
+    seen: list[Path] = []
+
+    def leave_wip(running, _cfg, *, workdir: Path, **_kwargs) -> int:
+        seen.append(workdir)
+        (workdir / "WIP.txt").write_text("keep me\n", encoding="utf-8")
+        return 1
+
+    from agent_orc import supervisor as sup
+
+    monkeypatch.setattr(sup, "run_skill_once", leave_wip)
+    code = await run_supervisor(
+        config,
+        [config.agents["project-planner-agent"]],
+        count=1,
+        repo_root=temp_git_repo,
+    )
+    assert code == 0
+    assert len(seen) == 1
+    kept = seen[0]
+    assert (kept / "WIP.txt").read_text(encoding="utf-8") == "keep me\n"
+
+    resumed: list[Path] = []
+
+    def finish(running, _cfg, *, workdir: Path, **_kwargs) -> int:
+        resumed.append(workdir)
+        assert (workdir / "WIP.txt").read_text(encoding="utf-8") == "keep me\n"
+        assert running.prompt.startswith("Continuation: the previous run stopped")
+        (workdir / "WIP.txt").unlink()
+        return 0
+
+    monkeypatch.setattr(sup, "run_skill_once", finish)
+    code = await run_supervisor(
+        config,
+        [config.agents["project-planner-agent"]],
+        count=1,
+        repo_root=temp_git_repo,
+    )
+    assert code == 0
+    assert resumed == [kept]
+    assert not kept.exists()
+
+
+@pytest.mark.asyncio
+async def test_preserve_unfinished_work_false_deletes_dirty_worktree(
+    temp_git_repo: Path, fake_cli: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cfg_dir = temp_git_repo / ".orc"
+    write_test_config(
+        cfg_dir,
+        fake_cli=fake_cli,
+        agents=["project-planner-agent"],
+        cooldown=0,
+        stagger=0,
+        preserve_unfinished_work=False,
+    )
+    config = load_config(cfg_dir)
+    seen: list[Path] = []
+
+    def leave_wip(running, _cfg, *, workdir: Path, **_kwargs) -> int:
+        seen.append(workdir)
+        (workdir / "WIP.txt").write_text("drop me\n", encoding="utf-8")
+        return 1
+
+    from agent_orc import supervisor as sup
+
+    monkeypatch.setattr(sup, "run_skill_once", leave_wip)
+    code = await run_supervisor(
+        config,
+        [config.agents["project-planner-agent"]],
+        count=1,
+        repo_root=temp_git_repo,
+    )
+    assert code == 0
+    assert seen and not seen[0].exists()
+
+
+@pytest.mark.asyncio
+async def test_resume_restores_claimed_issue(
+    temp_git_repo: Path, fake_cli: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cfg_dir = temp_git_repo / ".orc"
+    cfg_dir.mkdir(parents=True, exist_ok=True)
+    script = temp_git_repo / "list_issues.py"
+    script.write_text(
+        "from pathlib import Path\n"
+        "marker = Path('issue-list-pass')\n"
+        "n = int(marker.read_text()) if marker.exists() else 0\n"
+        "marker.write_text(str(n + 1))\n"
+        'print(\'[{"number": 12}, {"number": 13}]\' if n == 0 else '
+        '\'[{"number": 13}, {"number": 12}]\')\n',
+        encoding="utf-8",
+    )
+    (cfg_dir / "config.yaml").write_text(
+        yaml.dump(
+            {
+                "orchestrator": {
+                    "cooldown_seconds": 0,
+                    "stagger_seconds": 0,
+                    "worktrees_dir": ".orc/worktrees",
+                    "logs_dir": ".orc/logs",
+                    "pull_before_run": False,
+                    "preserve_unfinished_work": True,
+                },
+                "providers": {"fake": {"command": ["python3", str(fake_cli), "{skill}"]}},
+                "agents": {
+                    "review-step": {
+                        "skill": "review-step",
+                        "provider": "fake",
+                        "enabled": True,
+                        "prompt": "issue {issue}",
+                        "issues": {"command": ["python3", str(script)]},
+                    },
+                    "review-chain": {
+                        "enabled": True,
+                        "chain": ["review-step"],
+                    },
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    config = load_config(cfg_dir)
+    issues: list[str] = []
+
+    def leave_wip(running, _cfg, *, workdir: Path, issue: str, **_kwargs) -> int:
+        issues.append(issue)
+        (workdir / "WIP.txt").write_text("keep me\n", encoding="utf-8")
+        return 1
+
+    from agent_orc import supervisor as sup
+
+    monkeypatch.setattr(sup, "run_skill_once", leave_wip)
+    code = await run_supervisor(
+        config,
+        [config.agents["review-chain"]],
+        count=1,
+        repo_root=temp_git_repo,
+    )
+    assert code == 0
+    assert issues == ["12"]
+
+    def finish(running, _cfg, *, workdir: Path, issue: str, **_kwargs) -> int:
+        issues.append(issue)
+        assert (workdir / "WIP.txt").read_text(encoding="utf-8") == "keep me\n"
+        assert "issue 12" in running.prompt
+        (workdir / "WIP.txt").unlink()
+        return 0
+
+    monkeypatch.setattr(sup, "run_skill_once", finish)
+    code = await run_supervisor(
+        config,
+        [config.agents["review-chain"]],
+        count=1,
+        repo_root=temp_git_repo,
+    )
+    assert code == 0
+    assert issues == ["12", "12"]
+
+
+@pytest.mark.asyncio
+async def test_schedule_resumes_unfinished_worktree_at_start(
+    temp_git_repo: Path, fake_cli: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from agent_orc.worktree import create_worktree, write_resume_issue
+
+    cfg_dir = temp_git_repo / ".orc"
+    write_test_config(
+        cfg_dir,
+        fake_cli=fake_cli,
+        agents=["project-planner-agent"],
+        cooldown=0,
+        stagger=0,
+        schedule_poll=0.05,
+        preserve_unfinished_work=True,
+        schedules={
+            "later": {
+                "cron": "0 0 2 1 *",
+                "agents": ["project-planner-agent"],
+            }
+        },
+    )
+    config = load_config(cfg_dir)
+    wt_dir = temp_git_repo / ".orc" / "worktrees"
+    session = create_worktree(temp_git_repo, wt_dir, "later-project-planner-agent-1")
+    (session.path / "WIP.txt").write_text("keep me\n", encoding="utf-8")
+    write_resume_issue(session, "none")
+
+    from agent_orc import supervisor as sup
+
+    monkeypatch.setattr(
+        sup,
+        "schedule_now",
+        lambda *_a, **_k: datetime(2027, 1, 1, 10, 0, tzinfo=UTC),
+    )
+    resumed: list[Path] = []
+
+    def finish(running, _cfg, *, workdir: Path, **_kwargs) -> int:
+        resumed.append(workdir)
+        assert (workdir / "WIP.txt").read_text(encoding="utf-8") == "keep me\n"
+        assert running.prompt.startswith("Continuation: the previous run stopped")
+        (workdir / "WIP.txt").unlink()
+        return 0
+
+    monkeypatch.setattr(sup, "run_skill_once", finish)
+    code = await run_supervisor(
+        config,
+        [config.agents["project-planner-agent"]],
+        count=1,
+        repo_root=temp_git_repo,
+    )
+    assert code == 0
+    assert resumed == [session.path]
+    assert not session.path.exists()

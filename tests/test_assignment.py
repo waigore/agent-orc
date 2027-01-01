@@ -147,3 +147,13 @@ async def test_claim_first_free_in_list_order_then_release() -> None:
     await table.release("review#1")
     assert await table.claim("refine#1", [12, 4]) == 12
     await table.release("nobody")
+
+
+@pytest.mark.asyncio
+async def test_claim_number_takes_specific_issue() -> None:
+    table = IssueOwnership()
+    assert await table.claim_number("review#1", 12) is True
+    assert await table.claim_number("review#2", 12) is False
+    assert await table.claim("review#2", [12, 4]) == 4
+    await table.release("review#1")
+    assert await table.claim_number("review#1", 12) is True

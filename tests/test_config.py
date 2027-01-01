@@ -17,6 +17,7 @@ from agent_orc.config import (
     resolved_gate_backoff_max_seconds,
     resolved_max_continuations,
     resolved_max_no_progress_continuations,
+    resolved_preserve_unfinished_work,
 )
 
 
@@ -723,3 +724,45 @@ def test_agent_max_no_progress_continuations_rejected(tmp_path: Path, value: obj
     _write_agent_config(cfg_dir, _agent_body(max_no_progress_continuations=value))
     with pytest.raises(ConfigError, match="max_no_progress_continuations"):
         load_config(cfg_dir)
+
+
+def test_preserve_unfinished_work_default_and_overrides(tmp_path: Path) -> None:
+    cfg_dir = tmp_path / ".orc"
+    _write_agent_config(cfg_dir, _agent_body())
+    cfg = load_config(cfg_dir)
+    assert cfg.orchestrator.preserve_unfinished_work is True
+    assert cfg.agents["a"].preserve_unfinished_work is None
+    assert resolved_preserve_unfinished_work(cfg.agents["a"], cfg.orchestrator) is True
+
+    cfg_dir_override = tmp_path / ".orc-override"
+    body = _agent_body(preserve_unfinished_work=False)
+    body["orchestrator"] = {"preserve_unfinished_work": True}
+    _write_agent_config(cfg_dir_override, body)
+    cfg_override = load_config(cfg_dir_override)
+    assert cfg_override.orchestrator.preserve_unfinished_work is True
+    assert (
+        resolved_preserve_unfinished_work(cfg_override.agents["a"], cfg_override.orchestrator)
+        is False
+    )
+
+    cfg_dir_off = tmp_path / ".orc-off"
+    body_off = _agent_body()
+    body_off["orchestrator"] = {"preserve_unfinished_work": False}
+    _write_agent_config(cfg_dir_off, body_off)
+    cfg_off = load_config(cfg_dir_off)
+    assert resolved_preserve_unfinished_work(cfg_off.agents["a"], cfg_off.orchestrator) is False
+
+
+@pytest.mark.parametrize("value", [0, 1, "true", "false"])
+def test_preserve_unfinished_work_rejected(tmp_path: Path, value: object) -> None:
+    cfg_dir = tmp_path / ".orc"
+    body = _agent_body()
+    body["orchestrator"] = {"preserve_unfinished_work": value}
+    _write_agent_config(cfg_dir, body)
+    with pytest.raises(ConfigError, match="preserve_unfinished_work"):
+        load_config(cfg_dir)
+
+    cfg_dir_agent = tmp_path / ".orc-agent"
+    _write_agent_config(cfg_dir_agent, _agent_body(preserve_unfinished_work=value))
+    with pytest.raises(ConfigError, match="preserve_unfinished_work"):
+        load_config(cfg_dir_agent)

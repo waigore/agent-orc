@@ -15,6 +15,8 @@ orchestrator:
   repo_root: .
   pull_before_run: true
   default_branch: main
+  # Keep unfinished slot worktrees and resume them on the next start (default true).
+  # preserve_unfinished_work: false
 
 # Agents listed under schedules are schedule-only (no cooldown loop). Cron uses
 # orchestrator.timezone. Overrunning a tick skips missed fires (no catch-up).

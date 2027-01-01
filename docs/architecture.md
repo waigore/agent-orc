@@ -7,16 +7,16 @@ agent-orc is an **independent orchestrator**: install once, point at any git rep
 ## Layers
 
 1. **CLI** (`cli.py`): argparse, `--repo-root` / `--config-dir`, config load, multi-select, asyncio entry.
-2. **Supervisor** (`supervisor.py`): one asyncio task per parallel slot; stagger, gate, optional issue claim, pull, worktree, run, cooldown; cron schedule loops for agents listed under `schedules:`.
+2. **Supervisor** (`supervisor.py`): one asyncio task per parallel slot; stagger, gate, optional issue claim, pull, resume or create a worktree, run, keep unfinished work or delete the worktree, cooldown; cron schedule loops for agents listed under `schedules:`, with an immediate resume when a schedule slot still has unfinished work.
 3. **Schedule** (`schedule.py`): cron match helpers in `orchestrator.timezone` (default `Asia/Hong_Kong`) for schedule-only slots.
 4. **Gate** (`gate.py`): optional subprocess; exit 0 to proceed (cwd = target repo root).
 5. **Assignment** (`assignment.py`): `{parallel_id}` / `{issue}` in the prompt, and the in-memory issue map.
-6. **Worktree** (`worktree.py`): create/delete isolated checkouts under the target repo; pull on orchestrator root.
+6. **Worktree** (`worktree.py`): create/delete isolated checkouts under the target repo; pull on orchestrator root; detect unfinished edits and find a slot’s resumable checkout.
 7. **Crew bridge** (`crew/`): CrewAI Agent/Task/Crew + `ProviderCliTool`; default path invokes the tool directly (no LLM) so CLI cost is the agent run itself. Optional `use_crew_kickoff` for future LLM-driven use.
 8. **Providers** (`providers/`): render configured argv templates; inject usage-capture flags (grok JSON output, Hermes usage-file, OpenCode session bind/export/delete).
 9. **Usage** (`usage.py`): normalize provider token estimates; append complete sessions to `{logs_dir}/usage.jsonl`; attach the row on `skill.end` when recorded.
 10. **Messaging** (`messaging.py`): no-op `publish` / `subscribe` for later agent-to-agent hooks.
-11. **Shutdown** (`shutdown.py`): SIGINT/SIGTERM confirm; SIGHUP always forces; delete tracked OpenCode sessions, soft-interrupt agy/cmd (SIGINT/SIGTERM then SIGKILL), SIGKILL other process groups, purge worktrees.
+11. **Shutdown** (`shutdown.py`): SIGINT/SIGTERM confirm; SIGHUP always forces; delete tracked OpenCode sessions, soft-interrupt agy/cmd (SIGINT/SIGTERM then SIGKILL), SIGKILL other process groups, delete finished worktrees, and keep unfinished worktrees when `preserve_unfinished_work` is true.
 12. **github_gh** (`github_gh.py`): thin `gh` wrapper for e2e (not used by the daemon loop).
 
 ## Parallelism
