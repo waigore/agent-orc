@@ -1306,6 +1306,7 @@ async def test_cmd_continues_on_exit_8_in_same_worktree(
 
     def fake_run_skill_once(running, _cfg, *, workdir: Path, **_kwargs) -> int:
         calls.append((running.prompt, workdir))
+        (workdir / "progress.txt").write_text(f"step-{len(calls)}", encoding="utf-8")
         return exit_codes[len(calls) - 1]
 
     from agent_orc import supervisor as sup
@@ -1342,8 +1343,9 @@ async def test_cmd_continuation_caps_at_5_iterations(
 
     calls: list[str] = []
 
-    def fake_run_skill_once(running, _cfg, **_kwargs) -> int:
+    def fake_run_skill_once(running, _cfg, *, workdir: Path, **_kwargs) -> int:
         calls.append(running.prompt)
+        (workdir / "progress.txt").write_text(f"step-{len(calls)}", encoding="utf-8")
         return 8
 
     from agent_orc import supervisor as sup
@@ -1415,8 +1417,9 @@ async def test_cmd_respects_orchestrator_max_continuations_10(
 
     calls: list[str] = []
 
-    def fake_run_skill_once(running, _cfg, **_kwargs) -> int:
+    def fake_run_skill_once(running, _cfg, *, workdir: Path, **_kwargs) -> int:
         calls.append(running.prompt)
+        (workdir / "progress.txt").write_text(f"step-{len(calls)}", encoding="utf-8")
         return 8
 
     from agent_orc import supervisor as sup
@@ -1467,3 +1470,199 @@ async def test_cmd_agent_max_continuations_zero_disables_retry(
     )
     assert code == 0
     assert len(calls) == 1
+
+
+@pytest.mark.asyncio
+async def test_cmd_bails_after_no_progress_limit(
+    temp_git_repo: Path, fake_cli: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cfg_dir = temp_git_repo / ".orc"
+    write_test_config(
+        cfg_dir,
+        fake_cli=fake_cli,
+        agents=["project-planner-agent"],
+        cooldown=0,
+        stagger=0,
+    )
+    config = load_config(cfg_dir)
+    config.providers["fake"] = ["commandcode", "-p", "{prompt}", "--yolo"]
+
+    calls: list[str] = []
+
+    def fake_run_skill_once(running, _cfg, **_kwargs) -> int:
+        calls.append(running.prompt)
+        return 8
+
+    from agent_orc import supervisor as sup
+
+    monkeypatch.setattr(sup, "run_skill_once", fake_run_skill_once)
+    code = await run_supervisor(
+        config,
+        [config.agents["project-planner-agent"]],
+        count=1,
+        repo_root=temp_git_repo,
+    )
+    assert code == 0
+    assert len(calls) == 2
+
+
+@pytest.mark.asyncio
+async def test_cmd_no_progress_streak_resets_on_worktree_change(
+    temp_git_repo: Path, fake_cli: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cfg_dir = temp_git_repo / ".orc"
+    write_test_config(
+        cfg_dir,
+        fake_cli=fake_cli,
+        agents=["project-planner-agent"],
+        cooldown=0,
+        stagger=0,
+    )
+    config = load_config(cfg_dir)
+    config.orchestrator.max_continuations = 10
+    config.orchestrator.max_no_progress_continuations = 2
+    config.providers["fake"] = ["commandcode", "-p", "{prompt}", "--yolo"]
+
+    calls: list[str] = []
+
+    def fake_run_skill_once(running, _cfg, *, workdir: Path, **_kwargs) -> int:
+        calls.append(running.prompt)
+        if len(calls) == 2:
+            (workdir / "progress.txt").write_text("changed", encoding="utf-8")
+        return 8
+
+    from agent_orc import supervisor as sup
+
+    monkeypatch.setattr(sup, "run_skill_once", fake_run_skill_once)
+    code = await run_supervisor(
+        config,
+        [config.agents["project-planner-agent"]],
+        count=1,
+        repo_root=temp_git_repo,
+    )
+    assert code == 0
+    assert len(calls) == 4
+
+
+@pytest.mark.asyncio
+async def test_cmd_no_progress_detects_edit_to_already_dirty_file(
+    temp_git_repo: Path, fake_cli: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cfg_dir = temp_git_repo / ".orc"
+    write_test_config(
+        cfg_dir,
+        fake_cli=fake_cli,
+        agents=["project-planner-agent"],
+        cooldown=0,
+        stagger=0,
+    )
+    config = load_config(cfg_dir)
+    config.orchestrator.max_continuations = 10
+    config.orchestrator.max_no_progress_continuations = 2
+    config.providers["fake"] = ["commandcode", "-p", "{prompt}", "--yolo"]
+
+    calls: list[str] = []
+
+    def fake_run_skill_once(running, _cfg, *, workdir: Path, **_kwargs) -> int:
+        calls.append(running.prompt)
+        readme = workdir / "README.md"
+        if len(calls) == 1:
+            readme.write_text("v1\n", encoding="utf-8")
+        elif len(calls) == 2:
+            readme.write_text("v2\n", encoding="utf-8")
+        return 8
+
+    from agent_orc import supervisor as sup
+
+    monkeypatch.setattr(sup, "run_skill_once", fake_run_skill_once)
+    code = await run_supervisor(
+        config,
+        [config.agents["project-planner-agent"]],
+        count=1,
+        repo_root=temp_git_repo,
+    )
+    assert code == 0
+    assert len(calls) == 4
+
+
+@pytest.mark.asyncio
+async def test_cmd_no_progress_ignores_gitignored_files(
+    temp_git_repo: Path, fake_cli: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import subprocess
+
+    (temp_git_repo / ".gitignore").write_text("ignored.log\n", encoding="utf-8")
+    subprocess.run(["git", "add", ".gitignore"], cwd=str(temp_git_repo), check=True)
+    subprocess.run(
+        ["git", "commit", "-m", "ignore log"],
+        cwd=str(temp_git_repo),
+        check=True,
+        capture_output=True,
+    )
+
+    cfg_dir = temp_git_repo / ".orc"
+    write_test_config(
+        cfg_dir,
+        fake_cli=fake_cli,
+        agents=["project-planner-agent"],
+        cooldown=0,
+        stagger=0,
+    )
+    config = load_config(cfg_dir)
+    config.orchestrator.max_continuations = 10
+    config.orchestrator.max_no_progress_continuations = 1
+    config.providers["fake"] = ["commandcode", "-p", "{prompt}", "--yolo"]
+
+    calls: list[str] = []
+
+    def fake_run_skill_once(running, _cfg, *, workdir: Path, **_kwargs) -> int:
+        calls.append(running.prompt)
+        (workdir / "ignored.log").write_text(f"noise-{len(calls)}\n", encoding="utf-8")
+        return 8
+
+    from agent_orc import supervisor as sup
+
+    monkeypatch.setattr(sup, "run_skill_once", fake_run_skill_once)
+    code = await run_supervisor(
+        config,
+        [config.agents["project-planner-agent"]],
+        count=1,
+        repo_root=temp_git_repo,
+    )
+    assert code == 0
+    assert len(calls) == 1
+
+
+@pytest.mark.asyncio
+async def test_cmd_no_progress_zero_disables_bailout(
+    temp_git_repo: Path, fake_cli: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cfg_dir = temp_git_repo / ".orc"
+    write_test_config(
+        cfg_dir,
+        fake_cli=fake_cli,
+        agents=["project-planner-agent"],
+        cooldown=0,
+        stagger=0,
+    )
+    config = load_config(cfg_dir)
+    config.agents["project-planner-agent"].max_no_progress_continuations = 0
+    config.providers["fake"] = ["commandcode", "-p", "{prompt}", "--yolo"]
+
+    calls: list[str] = []
+
+    def fake_run_skill_once(running, _cfg, **_kwargs) -> int:
+        calls.append(running.prompt)
+        return 8
+
+    from agent_orc import supervisor as sup
+
+    monkeypatch.setattr(sup, "run_skill_once", fake_run_skill_once)
+    code = await run_supervisor(
+        config,
+        [config.agents["project-planner-agent"]],
+        count=1,
+        repo_root=temp_git_repo,
+    )
+    assert code == 0
+    assert len(calls) == 5

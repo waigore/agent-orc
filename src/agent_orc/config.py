@@ -13,7 +13,10 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 import yaml
 from croniter import CroniterBadCronError, CroniterBadDateError, croniter
 
-from agent_orc.providers.cmd import DEFAULT_MAX_CONTINUATIONS
+from agent_orc.providers.cmd import (
+    DEFAULT_MAX_CONTINUATIONS,
+    DEFAULT_MAX_NO_PROGRESS_CONTINUATIONS,
+)
 
 DEFAULT_SCHEDULE_TIMEZONE = "Asia/Hong_Kong"
 
@@ -86,6 +89,7 @@ class AgentConfig:
     gate_backoff_initial_seconds: float | None = None
     gate_backoff_max_seconds: float | None = None
     max_continuations: int | None = None
+    max_no_progress_continuations: int | None = None
     chain: list[AgentConfig] | None = None
 
 
@@ -114,6 +118,7 @@ class OrchestratorConfig:
     pull_before_run: bool = True
     default_branch: str = "main"
     max_continuations: int = DEFAULT_MAX_CONTINUATIONS
+    max_no_progress_continuations: int = DEFAULT_MAX_NO_PROGRESS_CONTINUATIONS
 
 
 @dataclass
@@ -174,6 +179,12 @@ def resolved_max_continuations(agent: AgentConfig, orch: OrchestratorConfig) -> 
     if agent.max_continuations is None:
         return orch.max_continuations
     return agent.max_continuations
+
+
+def resolved_max_no_progress_continuations(agent: AgentConfig, orch: OrchestratorConfig) -> int:
+    if agent.max_no_progress_continuations is None:
+        return orch.max_no_progress_continuations
+    return agent.max_no_progress_continuations
 
 
 def resolved_cooldown_seconds(agent: AgentConfig, orch: OrchestratorConfig) -> float:
@@ -241,6 +252,10 @@ def _parse_orchestrator(raw: dict[str, Any]) -> OrchestratorConfig:
         max_continuations=_non_negative_int(
             raw.get("max_continuations", DEFAULT_MAX_CONTINUATIONS),
             "orchestrator.max_continuations",
+        ),
+        max_no_progress_continuations=_non_negative_int(
+            raw.get("max_no_progress_continuations", DEFAULT_MAX_NO_PROGRESS_CONTINUATIONS),
+            "orchestrator.max_no_progress_continuations",
         ),
     )
 
@@ -312,6 +327,11 @@ def _parse_leaf_agent(
         max_continuations=_optional_non_negative_int(
             body, "max_continuations", f"{path}.max_continuations"
         ),
+        max_no_progress_continuations=_optional_non_negative_int(
+            body,
+            "max_no_progress_continuations",
+            f"{path}.max_no_progress_continuations",
+        ),
         chain=None,
     )
 
@@ -335,6 +355,7 @@ def _copy_leaf_as_step(composite_name: str, ref: str, leaf: AgentConfig) -> Agen
         gate_backoff_initial_seconds=leaf.gate_backoff_initial_seconds,
         gate_backoff_max_seconds=leaf.gate_backoff_max_seconds,
         max_continuations=leaf.max_continuations,
+        max_no_progress_continuations=leaf.max_no_progress_continuations,
         chain=None,
     )
 

@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import hashlib
 import logging
+import os
 import shutil
 import subprocess
 from dataclasses import dataclass
@@ -89,3 +91,61 @@ def delete_worktree(session: WorktreeSession | None) -> None:
     if branch:
         _run_git(["branch", "-D", branch], cwd=repo_root, check=False)
     logger.info("deleted worktree %s (branch %s)", path, branch)
+
+
+def worktree_fingerprint(workdir: Path) -> str | None:
+    """Hash HEAD, diff vs HEAD, and non-ignored untracked file contents.
+
+    Returns None if git cannot inspect the worktree so callers fail open.
+    """
+    hasher = hashlib.sha256()
+    try:
+        head = subprocess.run(
+            ["git", "rev-parse", "HEAD"],
+            cwd=str(workdir),
+            capture_output=True,
+            check=True,
+        ).stdout
+        hasher.update(b"HEAD\0")
+        hasher.update(head)
+
+        diff = subprocess.run(
+            ["git", "diff", "HEAD"],
+            cwd=str(workdir),
+            capture_output=True,
+            check=True,
+        ).stdout
+        hasher.update(b"\0DIFF\0")
+        hasher.update(diff)
+
+        untracked_raw = subprocess.run(
+            ["git", "ls-files", "--others", "--exclude-standard", "-z"],
+            cwd=str(workdir),
+            capture_output=True,
+            check=True,
+        ).stdout
+    except (OSError, subprocess.CalledProcessError) as exc:
+        logger.warning("worktree fingerprint failed for %s: %s", workdir, exc)
+        return None
+
+    paths = sorted(p for p in untracked_raw.split(b"\0") if p)
+    hasher.update(b"\0UNTRACKED\0")
+    for rel_bytes in paths:
+        hasher.update(rel_bytes)
+        hasher.update(b"\0")
+        target = workdir / os.fsdecode(rel_bytes)
+        try:
+            if target.is_symlink():
+                hasher.update(b"L")
+                hasher.update(os.fsencode(os.readlink(target)))
+            elif target.is_file():
+                hasher.update(b"F")
+                with target.open("rb") as fh:
+                    while chunk := fh.read(65536):
+                        hasher.update(chunk)
+            else:
+                hasher.update(b"O")
+        except OSError:
+            hasher.update(b"E")
+        hasher.update(b"\0")
+    return hasher.hexdigest()
