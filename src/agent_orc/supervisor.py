@@ -22,13 +22,13 @@ from agent_orc.config import (
     resolved_cooldown_seconds,
     resolved_gate_backoff_initial_seconds,
     resolved_gate_backoff_max_seconds,
+    resolved_max_continuations,
 )
 from agent_orc.crew.factory import run_skill_once
 from agent_orc.gate import gate_passes, next_gate_backoff
 from agent_orc.providers.agy import is_agy_command
 from agent_orc.providers.cmd import (
     EXIT_MAX_TURNS_REACHED,
-    MAX_CONTINUATION_ITERATIONS,
     build_continuation_prompt,
     is_cmd_command,
 )
@@ -638,7 +638,7 @@ async def _execute_run(
 
         base_prompt = render_agent_prompt(agent.prompt, parallel_id=parallel_id, issue=issue_label)
         is_cmd = is_cmd_command(provider_template)
-        max_iterations = MAX_CONTINUATION_ITERATIONS if is_cmd else 1
+        max_iterations = 1 + resolved_max_continuations(agent, orch) if is_cmd else 1
         code = 1
         for iteration in range(1, max_iterations + 1):
             prompt = (

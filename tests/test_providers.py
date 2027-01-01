@@ -37,6 +37,9 @@ def test_is_agy_command() -> None:
 def test_is_cmd_command() -> None:
     assert is_cmd_command(["cmd", "-p", "hi", "--yolo", "--no-session"])
     assert is_cmd_command(["/home/linuxbrew/.linuxbrew/bin/cmd", "-p", "hi"])
+    assert is_cmd_command(["commandcode", "-p", "hi", "--yolo"])
+    assert is_cmd_command(["/opt/homebrew/bin/commandcode", "-p", "hi"])
+    assert is_cmd_command(["commandcode.cmd", "-p", "hi"])
     assert not is_cmd_command(["grok", "-p", "hi"])
     assert not is_cmd_command([])
 
@@ -46,6 +49,9 @@ def test_cmd_ensure_max_turns() -> None:
     assert not command_has_max_turns(base)
     assert ensure_max_turns(base) == base + ["--max-turns", str(DEFAULT_MAX_TURNS)]
     assert DEFAULT_MAX_TURNS == 200
+
+    cc_base = ["commandcode", "-p", "hi", "--yolo"]
+    assert ensure_max_turns(cc_base) == cc_base + ["--max-turns", str(DEFAULT_MAX_TURNS)]
 
     with_flag = base + ["--max-turns", "250"]
     assert command_has_max_turns(with_flag)

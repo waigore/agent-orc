@@ -10,13 +10,19 @@ PROVIDER_NAME = "cmd"
 DEFAULT_MAX_TURNS = 200
 EXIT_MAX_TURNS_REACHED = 8
 MAX_CONTINUATION_ITERATIONS = 5
+DEFAULT_MAX_CONTINUATIONS = MAX_CONTINUATION_ITERATIONS - 1
 
 
 def is_cmd_command(command: Sequence[str]) -> bool:
     if not command:
         return False
     binary = Path(command[0]).name
-    return binary == "cmd" or binary.startswith("cmd.")
+    return (
+        binary == "cmd"
+        or binary.startswith("cmd.")
+        or binary == "commandcode"
+        or binary.startswith("commandcode.")
+    )
 
 
 def command_has_max_turns(command: Sequence[str]) -> bool:

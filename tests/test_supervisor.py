@@ -1358,3 +1358,112 @@ async def test_cmd_continuation_caps_at_5_iterations(
     assert code == 0
     assert len(calls) == 5
     assert calls[-1].startswith("Continuation (iteration 5/5):")
+
+
+@pytest.mark.asyncio
+async def test_commandcode_continues_on_exit_8_in_same_worktree(
+    temp_git_repo: Path, fake_cli: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cfg_dir = temp_git_repo / ".orc"
+    write_test_config(
+        cfg_dir,
+        fake_cli=fake_cli,
+        agents=["project-planner-agent"],
+        cooldown=0,
+        stagger=0,
+    )
+    config = load_config(cfg_dir)
+    config.providers["fake"] = ["commandcode", "-p", "{prompt}", "--yolo"]
+
+    calls: list[tuple[str, Path]] = []
+    exit_codes = [8, 0]
+
+    def fake_run_skill_once(running, _cfg, *, workdir: Path, **_kwargs) -> int:
+        calls.append((running.prompt, workdir))
+        return exit_codes[len(calls) - 1]
+
+    from agent_orc import supervisor as sup
+
+    monkeypatch.setattr(sup, "run_skill_once", fake_run_skill_once)
+    code = await run_supervisor(
+        config,
+        [config.agents["project-planner-agent"]],
+        count=1,
+        repo_root=temp_git_repo,
+    )
+    assert code == 0
+    assert len(calls) == 2
+    assert {wt for _, wt in calls} == {calls[0][1]}
+    assert calls[1][0].startswith("Continuation (iteration 2/5):")
+
+
+@pytest.mark.asyncio
+async def test_cmd_respects_orchestrator_max_continuations_10(
+    temp_git_repo: Path, fake_cli: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cfg_dir = temp_git_repo / ".orc"
+    write_test_config(
+        cfg_dir,
+        fake_cli=fake_cli,
+        agents=["project-planner-agent"],
+        cooldown=0,
+        stagger=0,
+    )
+    config = load_config(cfg_dir)
+    config.orchestrator.max_continuations = 10
+    config.providers["fake"] = ["commandcode", "-p", "{prompt}", "--yolo"]
+
+    calls: list[str] = []
+
+    def fake_run_skill_once(running, _cfg, **_kwargs) -> int:
+        calls.append(running.prompt)
+        return 8
+
+    from agent_orc import supervisor as sup
+
+    monkeypatch.setattr(sup, "run_skill_once", fake_run_skill_once)
+    code = await run_supervisor(
+        config,
+        [config.agents["project-planner-agent"]],
+        count=1,
+        repo_root=temp_git_repo,
+    )
+    assert code == 0
+    assert len(calls) == 11
+    assert calls[-1].startswith("Continuation (iteration 11/11):")
+
+
+@pytest.mark.asyncio
+async def test_cmd_agent_max_continuations_zero_disables_retry(
+    temp_git_repo: Path, fake_cli: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cfg_dir = temp_git_repo / ".orc"
+    write_test_config(
+        cfg_dir,
+        fake_cli=fake_cli,
+        agents=["project-planner-agent"],
+        cooldown=0,
+        stagger=0,
+    )
+    config = load_config(cfg_dir)
+    config.orchestrator.max_continuations = 10
+    config.agents["project-planner-agent"].max_continuations = 0
+    config.providers["fake"] = ["commandcode", "-p", "{prompt}", "--yolo"]
+
+    calls: list[str] = []
+
+    def fake_run_skill_once(running, _cfg, **_kwargs) -> int:
+        calls.append(running.prompt)
+        return 8
+
+    from agent_orc import supervisor as sup
+
+    monkeypatch.setattr(sup, "run_skill_once", fake_run_skill_once)
+    code = await run_supervisor(
+        config,
+        [config.agents["project-planner-agent"]],
+        count=1,
+        repo_root=temp_git_repo,
+    )
+    assert code == 0
+    assert len(calls) == 1
