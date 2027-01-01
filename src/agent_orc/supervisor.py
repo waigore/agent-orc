@@ -23,6 +23,7 @@ from agent_orc.config import (
     resolved_gate_backoff_initial_seconds,
     resolved_gate_backoff_max_seconds,
     resolved_max_continuations,
+    resolved_max_no_progress_continuations,
 )
 from agent_orc.crew.factory import run_skill_once
 from agent_orc.gate import gate_passes, next_gate_backoff
@@ -39,6 +40,7 @@ from agent_orc.worktree import (
     create_worktree,
     delete_worktree,
     pull_repo,
+    worktree_fingerprint,
 )
 
 logger = logging.getLogger("agent_orc.supervisor")
@@ -639,6 +641,13 @@ async def _execute_run(
         base_prompt = render_agent_prompt(agent.prompt, parallel_id=parallel_id, issue=issue_label)
         is_cmd = is_cmd_command(provider_template)
         max_iterations = 1 + resolved_max_continuations(agent, orch) if is_cmd else 1
+        no_progress_limit = resolved_max_no_progress_continuations(agent, orch) if is_cmd else 0
+        prev_fp = (
+            await asyncio.to_thread(worktree_fingerprint, session.path)
+            if is_cmd and no_progress_limit > 0
+            else None
+        )
+        no_progress_streak = 0
         code = 1
         for iteration in range(1, max_iterations + 1):
             prompt = (
@@ -671,6 +680,23 @@ async def _execute_run(
                 and iteration < max_iterations
                 and not shutdown.shutting_down
             ):
+                if no_progress_limit > 0:
+                    curr_fp = await asyncio.to_thread(worktree_fingerprint, session.path)
+                    if prev_fp is not None and curr_fp is not None and curr_fp == prev_fp:
+                        no_progress_streak += 1
+                    else:
+                        no_progress_streak = 0
+                        prev_fp = curr_fp
+                    if no_progress_streak >= no_progress_limit:
+                        logger.warning(
+                            "%s slot %s hit cmd max turns with no worktree progress "
+                            "(%s/%s); stopping",
+                            agent.name,
+                            parallel_id,
+                            no_progress_streak,
+                            no_progress_limit,
+                        )
+                        break
                 logger.info(
                     "%s slot %s hit cmd max turns (exit %s); continuing (iteration %s/%s)",
                     agent.name,

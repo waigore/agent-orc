@@ -16,6 +16,7 @@ from agent_orc.config import (
     resolved_gate_backoff_initial_seconds,
     resolved_gate_backoff_max_seconds,
     resolved_max_continuations,
+    resolved_max_no_progress_continuations,
 )
 
 
@@ -684,4 +685,41 @@ def test_agent_max_continuations_rejected(tmp_path: Path, value: object) -> None
     cfg_dir = tmp_path / ".orc"
     _write_agent_config(cfg_dir, _agent_body(max_continuations=value))
     with pytest.raises(ConfigError, match="max_continuations"):
+        load_config(cfg_dir)
+
+
+def test_max_no_progress_continuations_default_and_overrides(tmp_path: Path) -> None:
+    cfg_dir = tmp_path / ".orc"
+    _write_agent_config(cfg_dir, _agent_body())
+    cfg = load_config(cfg_dir)
+    assert cfg.orchestrator.max_no_progress_continuations == 2
+    assert resolved_max_no_progress_continuations(cfg.agents["a"], cfg.orchestrator) == 2
+
+    cfg_dir_override = tmp_path / ".orc-override"
+    body = _agent_body(max_no_progress_continuations=0)
+    body["orchestrator"] = {"max_no_progress_continuations": 3}
+    _write_agent_config(cfg_dir_override, body)
+    cfg_override = load_config(cfg_dir_override)
+    assert cfg_override.orchestrator.max_no_progress_continuations == 3
+    assert (
+        resolved_max_no_progress_continuations(cfg_override.agents["a"], cfg_override.orchestrator)
+        == 0
+    )
+
+
+@pytest.mark.parametrize("value", [-1, True, 1.5, "2"])
+def test_orchestrator_max_no_progress_continuations_rejected(tmp_path: Path, value: object) -> None:
+    cfg_dir = tmp_path / ".orc"
+    body = _agent_body()
+    body["orchestrator"] = {"max_no_progress_continuations": value}
+    _write_agent_config(cfg_dir, body)
+    with pytest.raises(ConfigError, match="max_no_progress_continuations"):
+        load_config(cfg_dir)
+
+
+@pytest.mark.parametrize("value", [-1, True, 1.5, "2"])
+def test_agent_max_no_progress_continuations_rejected(tmp_path: Path, value: object) -> None:
+    cfg_dir = tmp_path / ".orc"
+    _write_agent_config(cfg_dir, _agent_body(max_no_progress_continuations=value))
+    with pytest.raises(ConfigError, match="max_no_progress_continuations"):
         load_config(cfg_dir)

@@ -2,6 +2,7 @@ from agent_orc.providers.agy import is_agy_command
 from agent_orc.providers.base import render_command
 from agent_orc.providers.cmd import (
     DEFAULT_MAX_CONTINUATIONS,
+    DEFAULT_MAX_NO_PROGRESS_CONTINUATIONS,
     DEFAULT_MAX_TURNS,
     EXIT_MAX_TURNS_REACHED,
     MAX_CONTINUATION_ITERATIONS,
@@ -25,6 +26,7 @@ from agent_orc.providers.opencode import (
 
 __all__ = [
     "DEFAULT_MAX_CONTINUATIONS",
+    "DEFAULT_MAX_NO_PROGRESS_CONTINUATIONS",
     "DEFAULT_MAX_TURNS",
     "EXIT_MAX_TURNS_REACHED",
     "MAX_CONTINUATION_ITERATIONS",
