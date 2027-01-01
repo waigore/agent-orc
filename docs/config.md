@@ -36,6 +36,7 @@ Primary use case: provider `--model` strings (and other argv/path/prompt values)
 - `timezone` (default **`Asia/Hong_Kong`**): IANA timezone name used for every entry under `schedules:` (not the host local zone). Invalid names fail config load.
 - `worktrees_dir` / `logs_dir`: relative to **repo root** (the target project).
 - `pull_before_run` / `default_branch`: `git pull` before each worktree.
+- `max_continuations` (default **4**, integer `>= 0`): how many times a `cmd` / `commandcode` run restarts in the same worktree after exiting with code `8` (`EXIT_MAX_TURNS_REACHED`). Total iterations = `1 + max_continuations` (default `5`). `0` disables continuations.
 
 ## Providers
 
@@ -64,7 +65,7 @@ Grok / cursor-agent: when `--output-format` is missing, agent-orc injects `--out
 
 agy: headless `-p` / `--print` plus `--dangerously-skip-permissions` for unattended tool use (same role as grok `--always-approve` / hermes `--yolo` / opencode `--auto`). On forced shutdown, agent-orc soft-interrupts agy process groups with **SIGINT** then **SIGTERM** (agy's documented cancel path: result `ERROR` / `finished_reason: interrupted`), waits briefly, then **SIGKILL** the group. Other providers still get SIGKILL immediately.
 
-cmd: Command Code headless `-p` / `--print` plus `--yolo` for unattended auto permissions, `--no-session` (in-memory only, no persisted `.jsonl` transcript), `--skip-onboarding`, and `--no-auto-update`. When `--max-turns` is missing, agent-orc injects `--max-turns 200`. If `cmd` exits with code `8` (`EXIT_MAX_TURNS_REACHED`), agent-orc restarts it in the same worktree with a continuation prompt (up to 5 total iterations). On forced shutdown, agent-orc soft-interrupts `cmd` process groups with **SIGINT** (exits cleanly with code 130) then **SIGTERM**, waits briefly, then **SIGKILL** the group as a fallback.
+cmd: Command Code headless `-p` / `--print` plus `--yolo` for unattended auto permissions, `--no-session` (in-memory only, no persisted `.jsonl` transcript), `--skip-onboarding`, and `--no-auto-update`. Matches both `cmd` and `commandcode` binary names (including `cmd.*` / `commandcode.*`). When `--max-turns` is missing, agent-orc injects `--max-turns 200`. If `cmd` / `commandcode` exits with code `8` (`EXIT_MAX_TURNS_REACHED`), agent-orc restarts it in the same worktree with a continuation prompt (up to `1 + max_continuations` total iterations; default `5`). On forced shutdown, agent-orc soft-interrupts `cmd` / `commandcode` process groups with **SIGINT** (exits cleanly with code 130) then **SIGTERM**, waits briefly, then **SIGKILL** the group as a fallback.
 
 Example agent→provider mapping: planner → `opencode-qwen38-max`; verify → `opencode-deepseek-v41-flash`; other sample agents → `grok`.
 
@@ -98,15 +99,16 @@ Two shapes under `agents:`:
 1. **Leaf** — `skill`, `provider`, `enabled`, `prompt`, optional `gate.command`, optional `parallel_run`, optional `issues.command`, and optional timing.
 2. **Composite (chain)** — `enabled`, non-empty `chain:`, optional `gate.command`, optional `parallel_run`, and optional timing. Must **not** set `skill`, `provider`, `prompt`, or `issues`.
 
-Each timing key falls back to the orchestrator value on its own:
+Each timing and continuation key falls back to the orchestrator value on its own:
 
 | Key | Fallback |
 |-----|----------|
 | `cooldown_seconds` | `orchestrator.cooldown_seconds` |
 | `gate_backoff_initial_seconds` | `orchestrator.gate_backoff_initial_seconds` |
 | `gate_backoff_max_seconds` | `orchestrator.gate_backoff_max_seconds` |
+| `max_continuations` | `orchestrator.max_continuations` |
 
-Values are numbers `>= 0`. Setting one key does not change the others.
+Timing values are numbers `>= 0`; `max_continuations` is an integer `>= 0` (applies to `cmd` / `commandcode` leaf agents and chain steps). Setting one key does not change the others.
 
 **Skills:** `skill` names must resolve in the **target project** (typically `.agents/skills/<skill>/` with native facades). agent-orc does not ship those skills.
 
