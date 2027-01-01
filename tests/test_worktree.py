@@ -3,7 +3,15 @@ from __future__ import annotations
 import subprocess
 from pathlib import Path
 
-from agent_orc.worktree import create_worktree, delete_worktree, worktree_fingerprint
+from agent_orc.worktree import (
+    create_worktree,
+    delete_worktree,
+    find_resumable_worktree,
+    read_resume_issue,
+    worktree_fingerprint,
+    worktree_has_unfinished_work,
+    write_resume_issue,
+)
 
 
 def test_create_and_delete(temp_git_repo: Path) -> None:
@@ -63,3 +71,35 @@ def test_worktree_fingerprint_tracks_changes_and_ignores_ignored(temp_git_repo: 
         assert fp4 is not None and fp4 != fp3
     finally:
         delete_worktree(session)
+
+
+def test_find_resumable_worktree_keeps_dirty_and_local_commits(temp_git_repo: Path) -> None:
+    wt_dir = temp_git_repo / ".orc" / "worktrees"
+    session = create_worktree(temp_git_repo, wt_dir, "hourly-fix-tests-fix-tests-agent-1")
+    assert (
+        find_resumable_worktree(wt_dir, "hourly-fix-tests-fix-tests-agent-1", temp_git_repo) is None
+    )
+    (session.path / "WIP.txt").write_text("keep\n", encoding="utf-8")
+    assert worktree_has_unfinished_work(session)
+    write_resume_issue(session, "12")
+    found = find_resumable_worktree(wt_dir, "hourly-fix-tests-fix-tests-agent-1", temp_git_repo)
+    assert found is not None
+    assert found.path == session.path
+    assert read_resume_issue(found) == "12"
+    (session.path / "WIP.txt").unlink()
+    (session.path / "README.md").write_text("progress\n", encoding="utf-8")
+    subprocess.run(["git", "add", "-A"], cwd=str(session.path), check=True, capture_output=True)
+    subprocess.run(
+        ["git", "commit", "-m", "local progress"],
+        cwd=str(session.path),
+        check=True,
+        capture_output=True,
+    )
+    assert worktree_has_unfinished_work(session)
+    found_commit = find_resumable_worktree(
+        wt_dir, "hourly-fix-tests-fix-tests-agent-1", temp_git_repo
+    )
+    assert found_commit is not None
+    delete_worktree(session)
+    assert not session.path.exists()
+    assert read_resume_issue(session) is None

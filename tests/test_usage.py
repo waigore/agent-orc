@@ -246,6 +246,7 @@ def test_run_skill_once_records_grok_usage(temp_git_repo: Path, tmp_path: Path) 
                     "repo_root": ".",
                     "pull_before_run": False,
                     "default_branch": "main",
+                    "preserve_unfinished_work": False,
                 },
                 "providers": {
                     "grok": {
@@ -315,6 +316,7 @@ def test_run_skill_once_skips_usage_on_nonzero(temp_git_repo: Path, tmp_path: Pa
                     "repo_root": ".",
                     "pull_before_run": False,
                     "default_branch": "main",
+                    "preserve_unfinished_work": False,
                 },
                 "providers": {"fake": {"command": [str(script)]}},
                 "agents": {

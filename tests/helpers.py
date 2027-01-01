@@ -19,6 +19,7 @@ def write_test_config(
     gates: dict[str, list[str]] | None = None,
     agent_timing: dict[str, dict] | None = None,
     schedules: dict[str, dict] | None = None,
+    preserve_unfinished_work: bool = False,
 ) -> Path:
     config_dir.mkdir(parents=True, exist_ok=True)
     names = agents or [
@@ -49,6 +50,7 @@ def write_test_config(
         "repo_root": ".",
         "pull_before_run": pull_before_run,
         "default_branch": "main",
+        "preserve_unfinished_work": preserve_unfinished_work,
     }
     if gate_initial is not None:
         orchestrator["gate_backoff_initial_seconds"] = gate_initial

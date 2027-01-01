@@ -11,7 +11,7 @@ my-project/
     config.local.yaml        # optional overrides (gitignored)
     scripts/                 # optional; from examples/scripts/
     logs/                    # runtime
-    worktrees/               # runtime
+    worktrees/               # runtime; unfinished slot checkouts are kept and resumed
   .agents/skills/<skill>/    # required: skills named in config
   .cursor/skills/…           # thin facades (project convention)
   .grok/skills/…

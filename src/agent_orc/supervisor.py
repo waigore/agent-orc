@@ -24,6 +24,7 @@ from agent_orc.config import (
     resolved_gate_backoff_max_seconds,
     resolved_max_continuations,
     resolved_max_no_progress_continuations,
+    resolved_preserve_unfinished_work,
 )
 from agent_orc.crew.factory import run_skill_once
 from agent_orc.gate import gate_passes, next_gate_backoff
@@ -39,11 +40,112 @@ from agent_orc.worktree import (
     WorktreeSession,
     create_worktree,
     delete_worktree,
+    find_resumable_worktree,
     pull_repo,
+    read_resume_issue,
     worktree_fingerprint,
+    worktree_has_unfinished_work,
+    write_resume_issue,
 )
 
 logger = logging.getLogger("agent_orc.supervisor")
+
+
+def build_resume_prompt(original_prompt: str) -> str:
+    """Wrap the original prompt when a slot resumes an unfinished worktree."""
+    return (
+        "Continuation: the previous run stopped before finishing. "
+        "You are in the same git worktree with unfinished work. "
+        "First inspect `git status`, `git diff`, and `git log -n 5` to see what work is "
+        "already in progress, then continue and finish the task without redoing completed work.\n\n"
+        f"{original_prompt}"
+    )
+
+
+def chain_step_worktree_key(
+    agent_name: str, parallel_id: int, step_index: int, step_name: str
+) -> str:
+    safe_step = step_name.replace(":", "-").replace("/", "-")
+    return f"{agent_name}-{parallel_id}-s{step_index + 1}-{safe_step}"
+
+
+async def _resume_issue_for_key(
+    config: AppConfig,
+    agent: AgentConfig,
+    *,
+    worktrees_dir: Path,
+    worktree_key: str,
+    repo_root: Path,
+) -> str | None:
+    if not resolved_preserve_unfinished_work(agent, config.orchestrator):
+        return None
+    leftover = await asyncio.to_thread(
+        find_resumable_worktree, worktrees_dir, worktree_key, repo_root
+    )
+    if leftover is None:
+        return None
+    return read_resume_issue(leftover)
+
+
+async def _claim_issues(
+    *,
+    label: str,
+    owner: str,
+    ownership: IssueOwnership,
+    command: list[str],
+    repo_root: Path,
+    resume_issue: str | None,
+) -> tuple[str, int] | None:
+    try:
+        candidates = await asyncio.to_thread(
+            list_issue_candidates, command, cwd=repo_root, owner=owner
+        )
+    except IssueListError as exc:
+        logger.info("%s issue list failed: %s", label, exc)
+        return None
+    if resume_issue is not None and resume_issue.isdigit():
+        number = int(resume_issue)
+        if await ownership.claim_number(owner, number, candidates.roles):
+            logger.info("%s resuming unfinished work for issue %s", label, number)
+            return str(number), number
+        return None
+    claimed = await ownership.claim(owner, candidates.numbers, candidates.roles)
+    if claimed is None:
+        return None
+    return str(claimed), claimed
+
+
+async def _schedule_should_resume_now(
+    config: AppConfig,
+    schedule: ScheduleConfig,
+    agent: AgentConfig,
+    *,
+    parallel_id: int,
+    worktrees_dir: Path,
+    repo_root: Path,
+) -> bool:
+    if is_composite(agent):
+        for step_index, step in enumerate(agent.chain or []):
+            if not resolved_preserve_unfinished_work(step, config.orchestrator):
+                continue
+            leftover = await asyncio.to_thread(
+                find_resumable_worktree,
+                worktrees_dir,
+                chain_step_worktree_key(agent.name, parallel_id, step_index, step.name),
+                repo_root,
+            )
+            if leftover is not None:
+                return True
+        return False
+    if not resolved_preserve_unfinished_work(agent, config.orchestrator):
+        return False
+    leftover = await asyncio.to_thread(
+        find_resumable_worktree,
+        worktrees_dir,
+        f"{schedule.name}-{agent.name}-{parallel_id}",
+        repo_root,
+    )
+    return leftover is not None
 
 
 async def run_supervisor(
@@ -367,6 +469,60 @@ async def _schedule_loop(
         count,
     )
 
+    if (
+        await _schedule_should_resume_now(
+            config,
+            schedule,
+            agent,
+            parallel_id=parallel_id,
+            worktrees_dir=worktrees_dir,
+            repo_root=repo_root,
+        )
+        and not shutdown.shutting_down
+    ):
+        logger.info(
+            "schedule %s agent %s slot %s resuming unfinished work at start",
+            schedule.name,
+            agent.name,
+            parallel_id,
+        )
+        if is_composite(agent):
+            fired = await _chain_attempt(
+                config,
+                agent,
+                parallel_id=parallel_id,
+                ownership=ownership,
+                shutdown=shutdown,
+                repo_root=repo_root,
+                worktrees_dir=worktrees_dir,
+                logs_dir=logs_dir,
+                apply_step_cooldowns=False,
+            )
+        else:
+            fired = await _leaf_attempt(
+                config,
+                agent,
+                parallel_id=parallel_id,
+                owner=owner,
+                ownership=ownership,
+                shutdown=shutdown,
+                repo_root=repo_root,
+                worktrees_dir=worktrees_dir,
+                logs_dir=logs_dir,
+                worktree_key=f"{schedule.name}-{agent.name}-{parallel_id}",
+            )
+        if fired:
+            fires_done += 1
+            if count is not None and fires_done >= count:
+                logger.info(
+                    "schedule loop finished: %s agent %s slot %s (%s fires)",
+                    schedule.name,
+                    agent.name,
+                    parallel_id,
+                    fires_done,
+                )
+                return 0
+
     while True:
         if shutdown.shutting_down:
             return 0
@@ -462,22 +618,24 @@ async def _leaf_attempt(
     issue_label = UNASSIGNED_ISSUE
     claimed: int | None = None
     if agent.parallel_run > 1 and agent.issues is not None:
-        try:
-            candidates = await asyncio.to_thread(
-                list_issue_candidates, agent.issues.command, cwd=repo_root, owner=owner
-            )
-        except IssueListError as exc:
-            logger.info(
-                "%s slot %s issue list failed: %s",
-                agent.name,
-                parallel_id,
-                exc,
-            )
+        resume_issue = await _resume_issue_for_key(
+            config,
+            agent,
+            worktrees_dir=worktrees_dir,
+            worktree_key=worktree_key,
+            repo_root=repo_root,
+        )
+        claimed_issue = await _claim_issues(
+            label=f"{agent.name} slot {parallel_id}",
+            owner=owner,
+            ownership=ownership,
+            command=agent.issues.command,
+            repo_root=repo_root,
+            resume_issue=resume_issue,
+        )
+        if claimed_issue is None:
             return False
-        claimed = await ownership.claim(owner, candidates.numbers, candidates.roles)
-        if claimed is None:
-            return False
-        issue_label = str(claimed)
+        issue_label, claimed = claimed_issue
 
     await _execute_run(
         config,
@@ -535,22 +693,24 @@ async def _chain_attempt(
         issue_label = UNASSIGNED_ISSUE
         claimed: int | None = None
         owner = f"{step.name}#{parallel_id}"
+        worktree_key = chain_step_worktree_key(agent.name, parallel_id, step_index, step.name)
         if step.issues is not None:
-            try:
-                candidates = await asyncio.to_thread(
-                    list_issue_candidates, step.issues.command, cwd=repo_root, owner=owner
-                )
-            except IssueListError as exc:
-                logger.info(
-                    "%s slot %s step %s issue list failed: %s; skipping",
-                    agent.name,
-                    parallel_id,
-                    step.name,
-                    exc,
-                )
-                continue
-            claimed = await ownership.claim(owner, candidates.numbers, candidates.roles)
-            if claimed is None:
+            resume_issue = await _resume_issue_for_key(
+                config,
+                step,
+                worktrees_dir=worktrees_dir,
+                worktree_key=worktree_key,
+                repo_root=repo_root,
+            )
+            claimed_issue = await _claim_issues(
+                label=f"{agent.name} slot {parallel_id} step {step.name}",
+                owner=owner,
+                ownership=ownership,
+                command=step.issues.command,
+                repo_root=repo_root,
+                resume_issue=resume_issue,
+            )
+            if claimed_issue is None:
                 logger.info(
                     "%s slot %s step %s claim miss; skipping",
                     agent.name,
@@ -558,9 +718,8 @@ async def _chain_attempt(
                     step.name,
                 )
                 continue
-            issue_label = str(claimed)
+            issue_label, claimed = claimed_issue
 
-        safe_step = step.name.replace(":", "-").replace("/", "-")
         await _execute_run(
             config,
             step,
@@ -573,7 +732,7 @@ async def _chain_attempt(
             repo_root=repo_root,
             worktrees_dir=worktrees_dir,
             logs_dir=logs_dir,
-            worktree_key=f"{agent.name}-{parallel_id}-s{step_index + 1}-{safe_step}",
+            worktree_key=worktree_key,
         )
 
         if apply_step_cooldowns:
@@ -601,16 +760,37 @@ async def _execute_run(
 ) -> None:
     orch = config.orchestrator
     session: WorktreeSession | None = None
+    resumed = False
+    preserve = resolved_preserve_unfinished_work(agent, orch)
     try:
         if orch.pull_before_run:
             await asyncio.to_thread(pull_repo, repo_root, orch.default_branch)
-        session = await asyncio.to_thread(
-            create_worktree,
-            repo_root,
-            worktrees_dir,
-            worktree_key,
-            base_branch=orch.default_branch,
-        )
+        if preserve:
+            session = await asyncio.to_thread(
+                find_resumable_worktree,
+                worktrees_dir,
+                worktree_key,
+                repo_root,
+            )
+            if session is not None:
+                resumed = True
+                logger.info(
+                    "%s slot %s resuming unfinished worktree %s (branch %s)",
+                    agent.name,
+                    parallel_id,
+                    session.path,
+                    session.branch,
+                )
+        if session is None:
+            session = await asyncio.to_thread(
+                create_worktree,
+                repo_root,
+                worktrees_dir,
+                worktree_key,
+                base_branch=orch.default_branch,
+            )
+        session.preserve_unfinished = preserve
+        write_resume_issue(session, issue_label)
         shutdown.register_worktree(session)
         wt_session = session
         provider_template = config.providers.get(agent.provider) or []
@@ -650,15 +830,16 @@ async def _execute_run(
         no_progress_streak = 0
         code = 1
         for iteration in range(1, max_iterations + 1):
-            prompt = (
-                base_prompt
-                if iteration == 1
-                else build_continuation_prompt(
+            if iteration == 1 and resumed:
+                prompt = build_resume_prompt(base_prompt)
+            elif iteration == 1:
+                prompt = base_prompt
+            else:
+                prompt = build_continuation_prompt(
                     base_prompt,
                     iteration=iteration,
                     max_iterations=max_iterations,
                 )
-            )
             running = replace(agent, prompt=prompt)
             code = await asyncio.to_thread(
                 run_skill_once,
@@ -719,7 +900,16 @@ async def _execute_run(
                 await ownership.release(owner)
         finally:
             if session is not None:
-                await asyncio.to_thread(delete_worktree, session)
+                if session.preserve_unfinished and worktree_has_unfinished_work(session):
+                    logger.info(
+                        "%s slot %s preserving unfinished worktree %s (branch %s)",
+                        agent.name,
+                        parallel_id,
+                        session.path,
+                        session.branch,
+                    )
+                else:
+                    await asyncio.to_thread(delete_worktree, session)
                 shutdown.unregister_worktree(session)
 
 

@@ -52,6 +52,61 @@ async def test_force_shutdown_kills_and_purges(
     assert not wt.exists() or not any(wt.iterdir())
 
 
+@pytest.mark.asyncio
+async def test_force_shutdown_preserves_unfinished_worktree(
+    temp_git_repo: Path, fake_cli: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import time
+
+    cfg_dir = temp_git_repo / ".orc"
+    write_test_config(
+        cfg_dir,
+        fake_cli=fake_cli,
+        agents=["project-planner-agent"],
+        cooldown=0,
+        stagger=0,
+        preserve_unfinished_work=True,
+    )
+    config = load_config(cfg_dir)
+    shutdown = ShutdownController()
+    seen: list[Path] = []
+
+    def leave_wip(_running, _cfg, *, workdir: Path, **_kwargs) -> int:
+        seen.append(workdir)
+        (workdir / "WIP.txt").write_text("keep me\n", encoding="utf-8")
+        while not shutdown.shutting_down:
+            time.sleep(0.05)
+        return 1
+
+    from agent_orc import supervisor as sup
+
+    monkeypatch.setattr(sup, "run_skill_once", leave_wip)
+
+    async def force() -> None:
+        await asyncio.sleep(0.3)
+        shutdown.force_shutdown()
+
+    task = asyncio.create_task(
+        run_supervisor(
+            config,
+            [config.agents["project-planner-agent"]],
+            count=1,
+            shutdown=shutdown,
+            repo_root=temp_git_repo,
+        )
+    )
+    await force()
+    try:
+        await asyncio.wait_for(task, timeout=3)
+    except TimeoutError:
+        task.cancel()
+        pytest.fail("supervisor did not stop after force_shutdown")
+    assert seen
+    kept = seen[0]
+    assert kept.exists()
+    assert (kept / "WIP.txt").read_text(encoding="utf-8") == "keep me\n"
+
+
 def test_confirm_false_resets(monkeypatch: pytest.MonkeyPatch) -> None:
     ctl = ShutdownController(confirm_fn=lambda _m: False)
     ctl.active_pids.add(os_get_fake_pid())
