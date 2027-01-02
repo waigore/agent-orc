@@ -6,8 +6,14 @@ from pathlib import Path
 import pytest
 
 from agent_orc.config import load_config
-from agent_orc.shutdown import ShutdownController
+from agent_orc.shutdown import ShutdownController, purge_worktrees_dir
 from agent_orc.supervisor import run_supervisor
+from agent_orc.worktree import (
+    create_worktree,
+    read_resume_updated_at,
+    resume_meta_path,
+    write_resume_issue,
+)
 from helpers import write_test_config
 
 
@@ -221,3 +227,51 @@ def test_install_registers_sighup(monkeypatch: pytest.MonkeyPatch) -> None:
 
 def os_get_fake_pid() -> int:
     return 1
+
+
+def test_purge_worktrees_dir_removes_worktrees_branches_and_orphans(temp_git_repo: Path) -> None:
+    import subprocess
+
+    wt_dir = temp_git_repo / ".orc" / "worktrees"
+    session = create_worktree(temp_git_repo, wt_dir, "stale-agent-1")
+    (session.path / "WIP.txt").write_text("stale\n", encoding="utf-8")
+    write_resume_issue(session, "9")
+    orphan_meta = wt_dir / "ghost-agent-1-20260101T000000000000Z.orc-resume.json"
+    orphan_meta.write_text('{"issue": "8"}\n', encoding="utf-8")
+
+    removed = purge_worktrees_dir(wt_dir, temp_git_repo)
+    assert removed == 1
+    assert not session.path.exists()
+    assert not resume_meta_path(session).exists()
+    assert not orphan_meta.exists()
+
+    branches = subprocess.run(
+        ["git", "branch", "--list", session.branch],
+        cwd=str(temp_git_repo),
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout
+    assert branches.strip() == ""
+    assert purge_worktrees_dir(tmp_missing := temp_git_repo / "does-not-exist", temp_git_repo) == 0
+    assert not tmp_missing.exists()
+
+
+def test_force_shutdown_touches_preserved_worktree_updated_at(temp_git_repo: Path) -> None:
+    from datetime import UTC, datetime, timedelta
+
+    wt_dir = temp_git_repo / ".orc" / "worktrees"
+    session = create_worktree(temp_git_repo, wt_dir, "touch-agent-1")
+    session.preserve_unfinished = True
+    (session.path / "WIP.txt").write_text("wip\n", encoding="utf-8")
+    old_ts = datetime(2026, 1, 1, 0, 0, tzinfo=UTC)
+    write_resume_issue(session, "15", updated_at=old_ts)
+
+    ctl = ShutdownController()
+    ctl.register_worktree(session)
+    ctl.force_shutdown()
+
+    assert session.path.exists()
+    refreshed = read_resume_updated_at(session)
+    assert refreshed is not None
+    assert refreshed > old_ts + timedelta(days=1)

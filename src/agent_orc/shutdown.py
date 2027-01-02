@@ -12,7 +12,14 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from agent_orc.providers.opencode import delete_session as delete_opencode_session
-from agent_orc.worktree import WorktreeSession, delete_worktree, worktree_has_unfinished_work
+from agent_orc.worktree import (
+    RESUME_META_SUFFIX,
+    WorktreeSession,
+    delete_worktree,
+    touch_resume_meta,
+    worktree_current_branch,
+    worktree_has_unfinished_work,
+)
 
 logger = logging.getLogger("agent_orc.shutdown")
 
@@ -116,6 +123,7 @@ class ShutdownController:
         self._kill_children()
         for session in list(self.active_worktrees):
             if session.preserve_unfinished and worktree_has_unfinished_work(session):
+                touch_resume_meta(session)
                 logger.info(
                     "preserving unfinished worktree %s (branch %s)",
                     session.path,
@@ -194,9 +202,24 @@ def _default_confirm(message: str) -> bool:
     return answer in {"y", "yes"}
 
 
-def purge_worktrees_dir(worktrees_dir: Path, repo_root: Path) -> None:
+def purge_worktrees_dir(worktrees_dir: Path, repo_root: Path) -> int:
     if not worktrees_dir.is_dir():
-        return
+        return 0
+    removed = 0
     for child in list(worktrees_dir.iterdir()):
         if child.is_dir():
-            delete_worktree(WorktreeSession(path=child, branch="", repo_root=repo_root))
+            branch = worktree_current_branch(child)
+            delete_worktree(
+                WorktreeSession(
+                    path=child,
+                    branch=branch if branch.startswith("orc/") else "",
+                    repo_root=repo_root,
+                )
+            )
+            removed += 1
+        elif child.is_file() and child.name.endswith(RESUME_META_SUFFIX):
+            try:
+                child.unlink(missing_ok=True)
+            except OSError:
+                logger.warning("failed to remove orphaned resume metadata %s", child)
+    return removed

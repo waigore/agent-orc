@@ -16,7 +16,9 @@ from pathlib import Path
 logger = logging.getLogger("agent_orc.worktree")
 
 _STAMP_RE = re.compile(r"^\d{8}T\d{12}Z$")
+_TRAILING_STAMP_RE = re.compile(r"-(\d{8}T\d{12}Z)$")
 _RESUME_META_SUFFIX = ".orc-resume.json"
+RESUME_META_SUFFIX = _RESUME_META_SUFFIX
 
 
 class WorktreeError(Exception):
@@ -84,12 +86,21 @@ def resume_meta_path(session: WorktreeSession) -> Path:
     return session.path.parent / f"{session.path.name}{_RESUME_META_SUFFIX}"
 
 
-def write_resume_issue(session: WorktreeSession, issue: str) -> None:
+def write_resume_issue(
+    session: WorktreeSession,
+    issue: str,
+    *,
+    updated_at: datetime | None = None,
+) -> None:
     path = resume_meta_path(session)
-    path.write_text(json.dumps({"issue": issue}) + "\n", encoding="utf-8")
+    ts = updated_at or datetime.now(UTC)
+    if ts.tzinfo is None:
+        ts = ts.replace(tzinfo=UTC)
+    payload = {"issue": issue, "updated_at": ts.isoformat()}
+    path.write_text(json.dumps(payload) + "\n", encoding="utf-8")
 
 
-def read_resume_issue(session: WorktreeSession) -> str | None:
+def _read_resume_meta(session: WorktreeSession) -> dict[str, object] | None:
     path = resume_meta_path(session)
     if not path.is_file():
         return None
@@ -99,10 +110,65 @@ def read_resume_issue(session: WorktreeSession) -> str | None:
         return None
     if not isinstance(data, dict):
         return None
+    return data
+
+
+def read_resume_issue(session: WorktreeSession) -> str | None:
+    data = _read_resume_meta(session)
+    if data is None:
+        return None
     issue = data.get("issue")
     if not isinstance(issue, str) or not issue:
         return None
     return issue
+
+
+def read_resume_updated_at(session: WorktreeSession) -> datetime | None:
+    data = _read_resume_meta(session)
+    if data is None:
+        return None
+    raw = data.get("updated_at")
+    if not isinstance(raw, str) or not raw:
+        return None
+    try:
+        parsed = datetime.fromisoformat(raw)
+    except ValueError:
+        return None
+    if parsed.tzinfo is None:
+        return parsed.replace(tzinfo=UTC)
+    return parsed
+
+
+def touch_resume_meta(
+    session: WorktreeSession,
+    *,
+    updated_at: datetime | None = None,
+) -> None:
+    issue = read_resume_issue(session) or "none"
+    write_resume_issue(session, issue, updated_at=updated_at)
+
+
+def worktree_last_activity(session: WorktreeSession) -> datetime:
+    recorded = read_resume_updated_at(session)
+    if recorded is not None:
+        return recorded
+    match = _TRAILING_STAMP_RE.search(session.path.name)
+    if match:
+        return datetime.strptime(match.group(1), "%Y%m%dT%H%M%S%fZ").replace(tzinfo=UTC)
+    return datetime.fromtimestamp(session.path.stat().st_mtime, tz=UTC)
+
+
+def worktree_current_branch(path: Path) -> str:
+    top = _run_git(["rev-parse", "--show-toplevel"], cwd=path, check=False)
+    if top.returncode != 0 or Path(top.stdout.strip()).resolve() != path.resolve():
+        return ""
+    completed = _run_git(["rev-parse", "--abbrev-ref", "HEAD"], cwd=path, check=False)
+    if completed.returncode != 0:
+        return ""
+    branch = completed.stdout.strip()
+    if not branch or branch == "HEAD":
+        return ""
+    return branch
 
 
 def _delete_resume_meta(session: WorktreeSession) -> None:
@@ -175,6 +241,9 @@ def find_resumable_worktree(
     worktrees_dir: Path,
     worktree_key: str,
     repo_root: Path,
+    *,
+    max_age_seconds: float | None = None,
+    now: datetime | None = None,
 ) -> WorktreeSession | None:
     """Return the newest unfinished worktree for this slot, if one still exists."""
     if not worktrees_dir.is_dir():
@@ -190,11 +259,25 @@ def find_resumable_worktree(
         key=lambda path: path.name,
         reverse=True,
     )
+    ref_now = now or datetime.now(UTC)
+    if ref_now.tzinfo is None:
+        ref_now = ref_now.replace(tzinfo=UTC)
     for path in candidates:
         session = _existing_slot_session(path, prefix=prefix, safe=safe, repo_root=repo_root)
         if session is None:
             continue
         if worktree_has_unfinished_work(session):
+            if max_age_seconds is not None and max_age_seconds > 0:
+                age = (ref_now - worktree_last_activity(session)).total_seconds()
+                if age > max_age_seconds:
+                    logger.info(
+                        "discarding expired worktree %s (age %.0fs > %.0fs)",
+                        session.path,
+                        age,
+                        max_age_seconds,
+                    )
+                    delete_worktree(session)
+                    continue
             return session
     return None
 
