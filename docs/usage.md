@@ -46,6 +46,10 @@ uv run agent-orc --repo-root /path/to/project --dump-config   # print consolidat
 | `--yes` | Skip multi-select; run all enabled agents (leaves and composites) |
 | `--agents a,b` | Run only these agent names (composite names do not auto-include their leaf refs) |
 | `-n N` | Each parallel slot runs N times (recurring) or N successful cron fires (schedule-only), then exit (omit = daemon). For a composite, one run/fire is one full chain pass |
+| `--purge-worktrees` | Purge existing worktrees (plus their `orc/*` branches and orphaned `.orc-resume.json` sidecars) under `worktrees_dir` on startup before running the supervisor |
+| `--no-resume` | Do not resume leftover unfinished worktrees during this run (leaves existing worktrees untouched and creates fresh checkouts) |
+
+Both `--purge-worktrees` and `--no-resume` can also be passed through `./orc-daemon.sh start` or `restart`. `--dump-config` exits before any logging or worktree purging.
 
 Startup multi-select (TTY, no `--yes`/`--agents`) defaults to every enabled agent checked.
 
@@ -71,7 +75,7 @@ Per **composite** slot: composite gate (miss → backoff, no `-n`) → for each 
 
 Per **schedule-only** slot (agent listed under `schedules:`): if that slot still has an unfinished worktree, resume it at daemon start; otherwise poll cron in `orchestrator.timezone` (default `Asia/Hong_Kong`) → on a due minute, one leaf run or chain pass → skip missed ticks if the run overruns → wait for the next match. No cooldown loop. The sample planner uses `schedules.hourly-planner` (`0 * * * *`).
 
-Worktrees and logs live **under the target project** (typically `.orc/worktrees/`, `.orc/logs/`). `preserve_unfinished_work` defaults to **true**: unfinished checkouts stay on disk (with a sidecar `.orc-resume.json` recording the assigned issue) so the next daemon start can continue extensive edits. A clean worktree whose commits are already on a remote is deleted, including its `orc/…` branch. Set `preserve_unfinished_work: false` to restore always-delete cleanup.
+Worktrees and logs live **under the target project** (typically `.orc/worktrees/`, `.orc/logs/`). `preserve_unfinished_work` defaults to **true**: unfinished checkouts stay on disk (with a sidecar `.orc-resume.json` recording the assigned issue and `updated_at` timestamp) so the next daemon start can continue extensive edits. A clean worktree whose commits are already on a remote is deleted, including its `orc/…` branch. To prevent stale-worktree loops, agent-orc discards a leftover worktree when its recorded issue is no longer eligible in `issues.command`, when a resumed run exits `0` with no worktree changes, or when its age exceeds `resume_max_age_seconds` (default `86400`, `0` disables expiry). Use `--purge-worktrees` to clear leftovers on startup, `--no-resume` to skip resuming for a run, or set `preserve_unfinished_work: false` to restore always-delete cleanup.
 
 ## Shutdown
 

@@ -13,7 +13,7 @@ import yaml
 from agent_orc.config import ConfigError, app_config_to_dict, load_config
 from agent_orc.logging_setup import setup_orchestrator_logging
 from agent_orc.select import resolve_selected_agents
-from agent_orc.shutdown import ShutdownController
+from agent_orc.shutdown import ShutdownController, purge_worktrees_dir
 from agent_orc.supervisor import run_supervisor
 
 logger = logging.getLogger("agent_orc.cli")
@@ -66,6 +66,16 @@ def build_parser() -> argparse.ArgumentParser:
             "config.local.yaml, env-expanded, defaults resolved) as YAML and exit"
         ),
     )
+    parser.add_argument(
+        "--purge-worktrees",
+        action="store_true",
+        help="Purge existing worktrees under worktrees_dir before starting the supervisor",
+    )
+    parser.add_argument(
+        "--no-resume",
+        action="store_true",
+        help="Do not resume leftover unfinished worktrees during this run",
+    )
     return parser
 
 
@@ -101,6 +111,11 @@ def run(args: argparse.Namespace) -> int:
     setup_orchestrator_logging(logs_dir)
     logger.info("loaded config from %s", config_dir)
 
+    if args.purge_worktrees:
+        worktrees_dir = (repo_root / config.orchestrator.worktrees_dir).resolve()
+        purged = purge_worktrees_dir(worktrees_dir, repo_root)
+        logger.info("purged %s worktree(s) from %s", purged, worktrees_dir)
+
     interactive = sys.stdin.isatty() and not args.yes and not args.agents
     selected = resolve_selected_agents(
         config,
@@ -120,6 +135,7 @@ def run(args: argparse.Namespace) -> int:
             count=args.count,
             shutdown=shutdown,
             repo_root=repo_root,
+            resume_unfinished=not args.no_resume,
         )
     )
 

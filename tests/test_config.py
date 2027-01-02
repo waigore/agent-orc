@@ -6,6 +6,7 @@ import pytest
 import yaml
 
 from agent_orc.config import (
+    DEFAULT_RESUME_MAX_AGE_SECONDS,
     ConfigError,
     deep_merge,
     enabled_agents,
@@ -18,6 +19,7 @@ from agent_orc.config import (
     resolved_max_continuations,
     resolved_max_no_progress_continuations,
     resolved_preserve_unfinished_work,
+    resolved_resume_max_age_seconds,
 )
 
 
@@ -765,4 +767,47 @@ def test_preserve_unfinished_work_rejected(tmp_path: Path, value: object) -> Non
     cfg_dir_agent = tmp_path / ".orc-agent"
     _write_agent_config(cfg_dir_agent, _agent_body(preserve_unfinished_work=value))
     with pytest.raises(ConfigError, match="preserve_unfinished_work"):
+        load_config(cfg_dir_agent)
+
+
+def test_resume_max_age_seconds_default_override_and_chain_inheritance(tmp_path: Path) -> None:
+    cfg_dir = tmp_path / ".orc"
+    _write_agent_config(cfg_dir, _agent_body())
+    cfg = load_config(cfg_dir)
+    assert cfg.orchestrator.resume_max_age_seconds == DEFAULT_RESUME_MAX_AGE_SECONDS
+    assert cfg.orchestrator.resume_max_age_seconds == 86400.0
+    assert cfg.agents["a"].resume_max_age_seconds is None
+    assert resolved_resume_max_age_seconds(cfg.agents["a"], cfg.orchestrator) == 86400.0
+
+    cfg_dir_override = tmp_path / ".orc-override"
+    body = _agent_body(resume_max_age_seconds=0)
+    body["orchestrator"] = {"resume_max_age_seconds": 3600}
+    body["agents"]["c"] = {"enabled": True, "chain": ["a"]}
+    _write_agent_config(cfg_dir_override, body)
+    cfg_override = load_config(cfg_dir_override)
+    assert cfg_override.orchestrator.resume_max_age_seconds == 3600.0
+    assert (
+        resolved_resume_max_age_seconds(cfg_override.agents["a"], cfg_override.orchestrator) == 0.0
+    )
+    assert cfg_override.agents["c"].chain is not None
+    assert (
+        resolved_resume_max_age_seconds(
+            cfg_override.agents["c"].chain[0], cfg_override.orchestrator
+        )
+        == 0.0
+    )
+
+
+@pytest.mark.parametrize("value", [-1, True, "60", float("inf"), float("nan")])
+def test_resume_max_age_seconds_rejected(tmp_path: Path, value: object) -> None:
+    cfg_dir = tmp_path / ".orc"
+    body = _agent_body()
+    body["orchestrator"] = {"resume_max_age_seconds": value}
+    _write_agent_config(cfg_dir, body)
+    with pytest.raises(ConfigError, match="resume_max_age_seconds"):
+        load_config(cfg_dir)
+
+    cfg_dir_agent = tmp_path / ".orc-agent"
+    _write_agent_config(cfg_dir_agent, _agent_body(resume_max_age_seconds=value))
+    with pytest.raises(ConfigError, match="resume_max_age_seconds"):
         load_config(cfg_dir_agent)

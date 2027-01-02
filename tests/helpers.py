@@ -20,6 +20,7 @@ def write_test_config(
     agent_timing: dict[str, dict] | None = None,
     schedules: dict[str, dict] | None = None,
     preserve_unfinished_work: bool = False,
+    resume_max_age_seconds: float | None = None,
 ) -> Path:
     config_dir.mkdir(parents=True, exist_ok=True)
     names = agents or [
@@ -54,6 +55,8 @@ def write_test_config(
     }
     if gate_initial is not None:
         orchestrator["gate_backoff_initial_seconds"] = gate_initial
+    if resume_max_age_seconds is not None:
+        orchestrator["resume_max_age_seconds"] = resume_max_age_seconds
 
     data: dict = {
         "orchestrator": orchestrator,
