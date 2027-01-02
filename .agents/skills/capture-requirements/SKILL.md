@@ -42,7 +42,7 @@ Filing mechanics → [`file-github-issue`](../file-github-issue/SKILL.md).
 | Feature/bug templates | Via file-github-issue `references/` |
 | [`../_shared/plain-english.md`](../_shared/plain-english.md) | Human-facing wording |
 
-**Not this skill:** bugs or small clear enhancements → [`file-github-issue`](../file-github-issue/SKILL.md).
+**Not this skill:** bugs or small clear enhancements → [`file-github-issue`](../file-github-issue/SKILL.md); open `question` review → [`clarify-github-issue`](../clarify-github-issue/SKILL.md); elucidating `help wanted` into `todo` → [`elucidate-design-agent`](../elucidate-design-agent/SKILL.md); implementing `todo` → [`resolve-issue-agent`](../resolve-issue-agent/SKILL.md); verifying `resolved` → [`review-issue-agent`](../review-issue-agent/SKILL.md).
 
 ## Route: this vs file-github-issue
 

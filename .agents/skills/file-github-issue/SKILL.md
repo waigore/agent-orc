@@ -34,7 +34,7 @@ Repo: `waigore/agent-orc` (or current `gh` remote). Use `gh`.
 | [`references/feature-template.md`](references/feature-template.md) | Feature issue body |
 | [`../_shared/plain-english.md`](../_shared/plain-english.md) | Human-facing wording |
 
-**Not this skill:** large, multi-system, or ambiguous **feature** capture → [`capture-requirements`](../capture-requirements/SKILL.md) (hands back here to file).
+**Not this skill:** large, multi-system, or ambiguous **feature** capture → [`capture-requirements`](../capture-requirements/SKILL.md) (hands back here to file); open `question` review → [`clarify-github-issue`](../clarify-github-issue/SKILL.md); elucidating `help wanted` into `todo` → [`elucidate-design-agent`](../elucidate-design-agent/SKILL.md); implementing `todo` → [`resolve-issue-agent`](../resolve-issue-agent/SKILL.md); verifying `resolved` → [`review-issue-agent`](../review-issue-agent/SKILL.md).
 
 ## Labels
 
