@@ -7,17 +7,21 @@ agent-orc is an **independent orchestrator**: install once, point at any git rep
 ## Layers
 
 1. **CLI** (`cli.py`): argparse, `--repo-root` / `--config-dir`, config load, multi-select, asyncio entry.
-2. **Supervisor** (`supervisor.py`): one asyncio task per parallel slot; stagger, gate, optional issue claim, pull, resume or create a worktree, run, keep unfinished work or delete the worktree, cooldown; cron schedule loops for agents listed under `schedules:`, with an immediate resume when a schedule slot still has unfinished work.
+2. **Supervisor** (`supervisor.py`): one asyncio task per parallel slot; stagger, gate, optional issue claim, pull, resume or create a worktree, run, keep unfinished work or delete the worktree, cooldown; cron schedule loops for agents listed under `schedules:`, with an immediate resume when a schedule slot still has unfinished work. Tracks live slot/run state in `DaemonState`, writes the `daemon.json` discovery file, starts the authenticated loopback control API, records finished runs to `runs.jsonl`, and runs housekeeping at startup plus on `housekeeping_interval_seconds`.
 3. **Schedule** (`schedule.py`): cron match helpers in `orchestrator.timezone` (default `Asia/Hong_Kong`) for schedule-only slots.
 4. **Gate** (`gate.py`): optional subprocess; exit 0 to proceed (cwd = target repo root).
 5. **Assignment** (`assignment.py`): `{parallel_id}` / `{issue}` in the prompt, and the in-memory issue map.
-6. **Worktree** (`worktree.py`): create/delete isolated checkouts under the target repo; pull on orchestrator root; detect unfinished edits and find a slot’s resumable checkout.
+6. **Worktree** (`worktree.py`): create/delete isolated checkouts under the target repo; pull on orchestrator root; detect unfinished edits, find a slot’s resumable checkout, and inspect worktrees (`inspect_worktrees`) for the control API and CLI.
 7. **Crew bridge** (`crew/`): CrewAI Agent/Task/Crew + `ProviderCliTool`; default path invokes the tool directly (no LLM) so CLI cost is the agent run itself. Optional `use_crew_kickoff` for future LLM-driven use.
 8. **Providers** (`providers/`): render configured argv templates; inject usage-capture flags (grok JSON output, Hermes usage-file, OpenCode session bind/export/delete).
 9. **Usage** (`usage.py`): normalize provider token estimates; append complete sessions to `{logs_dir}/usage.jsonl`; attach the row on `skill.end` when recorded.
-10. **Messaging** (`messaging.py`): no-op `publish` / `subscribe` for later agent-to-agent hooks.
-11. **Shutdown** (`shutdown.py`): SIGINT/SIGTERM confirm; SIGHUP always forces; delete tracked OpenCode sessions, soft-interrupt agy/cmd (SIGINT/SIGTERM then SIGKILL), SIGKILL other process groups, delete finished worktrees, and keep unfinished worktrees when `preserve_unfinished_work` is true.
-12. **github_gh** (`github_gh.py`): thin `gh` wrapper for e2e (not used by the daemon loop).
+10. **State, ledger, discovery** (`state.py`): `SlotState` / `RunRecord` / `DaemonState` in-memory views, `runs.jsonl` append/read helpers, `compute_stats` joining runs and usage, and atomic 0600 `daemon.json` read/write/remove-if-owned helpers.
+11. **Housekeeping** (`housekeeping.py`): retention-based cleanup of run logs, Hermes usage sidecars, rotated orchestrator backups, and atomic `runs.jsonl` compaction that skips active logs and never touches `usage.jsonl`.
+12. **Control API** (`api.py`): `aiohttp.web` server bound to loopback only with bearer-token auth (`hmac.compare_digest`); read-only `/v1/*` endpoints for health, slots, worktrees, runs, run details, log slices/follow, stats, SSE events, effective config, plus `POST /v1/housekeeping/run`; log reads are confined to `logs_dir`.
+13. **Control client & CLI** (`client.py`, `ctl_cli.py`): stdlib-only `orcctl` with global flags, plain text/JSON output, exit codes `0`/`1`/`2`/`3`/`4`, and offline disk fallback for runs, stats, non-following logs, worktrees, config display, and manual housekeeping.
+14. **Messaging** (`messaging.py`): sync `publish` / `subscribe` plus queue-backed `subscribe_async` for SSE; envelopes carry `seq`, `ts`, `topic`, `payload`; emits `skill.start`, `skill.end`, `slot.state`, `run.start`, `run.end`, and `housekeeping.done`.
+15. **Shutdown** (`shutdown.py`): SIGINT/SIGTERM confirm; SIGHUP always forces; delete tracked OpenCode sessions, soft-interrupt agy/cmd (SIGINT/SIGTERM then SIGKILL), SIGKILL other process groups, delete finished worktrees, and keep unfinished worktrees when `preserve_unfinished_work` is true.
+16. **github_gh** (`github_gh.py`): thin `gh` wrapper for e2e (not used by the daemon loop).
 
 ## Parallelism
 

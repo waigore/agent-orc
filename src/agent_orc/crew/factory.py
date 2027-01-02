@@ -138,6 +138,8 @@ def run_skill_once(
     use_crew_kickoff: bool = False,
     parallel_id: int = 1,
     issue: str = UNASSIGNED_ISSUE,
+    log_path: Path | None = None,
+    append_log: bool = False,
 ) -> int:
     """
     Construct CrewAI objects, then run the provider CLI.
@@ -156,8 +158,14 @@ def run_skill_once(
     On a complete exit (code 0) with usable provider usage, appends one row to
     ``{logs_dir}/usage.jsonl``. Interrupted / incomplete sessions are skipped.
     """
-    log_path = agent_run_log_path(logs_dir, agent_cfg.name, parallel_id)
-    log_path.write_text("", encoding="utf-8")
+    if log_path is None:
+        log_path = agent_run_log_path(logs_dir, agent_cfg.name, parallel_id)
+        append_log = False
+    else:
+        log_path = Path(log_path)
+        log_path.parent.mkdir(parents=True, exist_ok=True)
+    if not append_log:
+        log_path.write_text("", encoding="utf-8")
     crew, tool, session_id = build_crew(agent_cfg, config, workdir=workdir, log_path=log_path)
     prepared, hermes_usage_path = _prepare_usage_capture(tool.command, log_path=log_path)
     tool.command = prepared
