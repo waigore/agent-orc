@@ -2330,6 +2330,10 @@ async def test_resumed_run_with_progress_preserves_and_refreshes_updated_at(
     from agent_orc.worktree import create_worktree, read_resume_updated_at, write_resume_issue
 
     cfg_dir = temp_git_repo / ".orc"
+    wt_dir = temp_git_repo / ".orc" / "worktrees"
+    old_ts = datetime.now(UTC) - timedelta(hours=1)
+
+    # Default (preserve_on_exit_zero=False): exit 1 with progress preserves & refreshes.
     write_test_config(
         cfg_dir,
         fake_cli=fake_cli,
@@ -2339,17 +2343,15 @@ async def test_resumed_run_with_progress_preserves_and_refreshes_updated_at(
         preserve_unfinished_work=True,
     )
     config = load_config(cfg_dir)
-    wt_dir = temp_git_repo / ".orc" / "worktrees"
     session = create_worktree(temp_git_repo, wt_dir, "project-planner-agent-1")
     (session.path / "WIP.txt").write_text("part 1\n", encoding="utf-8")
-    old_ts = datetime.now(UTC) - timedelta(hours=1)
     write_resume_issue(session, "none", updated_at=old_ts)
 
-    def make_progress(_running, _cfg, *, workdir: Path, **_kwargs) -> int:
+    def make_progress_fail(_running, _cfg, *, workdir: Path, **_kwargs) -> int:
         (workdir / "WIP.txt").write_text("part 2\n", encoding="utf-8")
-        return 0
+        return 1
 
-    monkeypatch.setattr(sup, "run_skill_once", make_progress)
+    monkeypatch.setattr(sup, "run_skill_once", make_progress_fail)
     code = await run_supervisor(
         config,
         [config.agents["project-planner-agent"]],
@@ -2360,6 +2362,48 @@ async def test_resumed_run_with_progress_preserves_and_refreshes_updated_at(
     assert session.path.exists()
     refreshed = read_resume_updated_at(session)
     assert refreshed is not None and refreshed > old_ts
+
+    # Default (preserve_on_exit_zero=False): exit 0 with progress deletes (run finished cleanly).
+    def make_progress_ok(_running, _cfg, *, workdir: Path, **_kwargs) -> int:
+        (workdir / "WIP.txt").write_text("part 3\n", encoding="utf-8")
+        return 0
+
+    monkeypatch.setattr(sup, "run_skill_once", make_progress_ok)
+    code = await run_supervisor(
+        config,
+        [config.agents["project-planner-agent"]],
+        count=1,
+        repo_root=temp_git_repo,
+    )
+    assert code == 0
+    assert not session.path.exists()
+
+    # Opt-in preserve_on_exit_zero=True: exit 0 with progress preserves & refreshes.
+    write_test_config(
+        cfg_dir,
+        fake_cli=fake_cli,
+        agents=["project-planner-agent"],
+        cooldown=0,
+        stagger=0,
+        preserve_unfinished_work=True,
+        preserve_on_exit_zero=True,
+    )
+    config_opt_in = load_config(cfg_dir)
+    session2 = create_worktree(temp_git_repo, wt_dir, "project-planner-agent-1")
+    (session2.path / "WIP.txt").write_text("part 1\n", encoding="utf-8")
+    write_resume_issue(session2, "none", updated_at=old_ts)
+
+    monkeypatch.setattr(sup, "run_skill_once", make_progress_ok)
+    code = await run_supervisor(
+        config_opt_in,
+        [config_opt_in.agents["project-planner-agent"]],
+        count=1,
+        repo_root=temp_git_repo,
+    )
+    assert code == 0
+    assert session2.path.exists()
+    refreshed2 = read_resume_updated_at(session2)
+    assert refreshed2 is not None and refreshed2 > old_ts
 
 
 @pytest.mark.asyncio
@@ -2602,3 +2646,218 @@ async def test_resume_unfinished_false_skips_resume_and_keeps_leftover(
     await asyncio.wait_for(task, timeout=3)
     assert seen == []
     assert sched_leftover.path.exists()
+
+
+@pytest.mark.asyncio
+async def test_exit_zero_with_dirty_files_deletes_by_default_and_preserves_when_opted_in(
+    temp_git_repo: Path, fake_cli: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from agent_orc import supervisor as sup
+
+    cfg_dir = temp_git_repo / ".orc"
+    write_test_config(
+        cfg_dir,
+        fake_cli=fake_cli,
+        agents=["project-planner-agent"],
+        cooldown=0,
+        stagger=0,
+        preserve_unfinished_work=True,
+    )
+    config = load_config(cfg_dir)
+    seen: list[Path] = []
+
+    def dirty_exit_zero(_running, _cfg, *, workdir: Path, **_kwargs) -> int:
+        seen.append(workdir)
+        (workdir / "stray.uid").write_text("uid://stray\n", encoding="utf-8")
+        return 0
+
+    monkeypatch.setattr(sup, "run_skill_once", dirty_exit_zero)
+    code = await run_supervisor(
+        config,
+        [config.agents["project-planner-agent"]],
+        count=1,
+        repo_root=temp_git_repo,
+    )
+    assert code == 0
+    assert len(seen) == 1
+    assert not seen[0].exists()
+
+    # Opt-in preserve_on_exit_zero=True keeps the dirty worktree on exit 0.
+    write_test_config(
+        cfg_dir,
+        fake_cli=fake_cli,
+        agents=["project-planner-agent"],
+        cooldown=0,
+        stagger=0,
+        preserve_unfinished_work=True,
+        preserve_on_exit_zero=True,
+    )
+    config_opt_in = load_config(cfg_dir)
+    seen.clear()
+    code = await run_supervisor(
+        config_opt_in,
+        [config_opt_in.agents["project-planner-agent"]],
+        count=1,
+        repo_root=temp_git_repo,
+    )
+    assert code == 0
+    assert len(seen) == 1
+    kept = seen[0]
+    assert kept.exists()
+
+    # Resumed exit 0 with no changes deletes the worktree.
+    monkeypatch.setattr(sup, "run_skill_once", lambda *_a, **_k: 0)
+    code = await run_supervisor(
+        config_opt_in,
+        [config_opt_in.agents["project-planner-agent"]],
+        count=1,
+        repo_root=temp_git_repo,
+    )
+    assert code == 0
+    assert not kept.exists()
+
+
+@pytest.mark.asyncio
+async def test_failed_run_with_only_ignored_files_deletes_worktree(
+    temp_git_repo: Path, fake_cli: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from agent_orc import supervisor as sup
+
+    cfg_dir = temp_git_repo / ".orc"
+    write_test_config(
+        cfg_dir,
+        fake_cli=fake_cli,
+        agents=["project-planner-agent"],
+        cooldown=0,
+        stagger=0,
+        preserve_unfinished_work=True,
+        preserve_ignore_patterns=["*.uid"],
+    )
+    config = load_config(cfg_dir)
+    seen: list[Path] = []
+
+    def fail_uid_only(_running, _cfg, *, workdir: Path, **_kwargs) -> int:
+        seen.append(workdir)
+        (workdir / "generated.uid").write_text("uid://gen\n", encoding="utf-8")
+        return 1
+
+    monkeypatch.setattr(sup, "run_skill_once", fail_uid_only)
+    code = await run_supervisor(
+        config,
+        [config.agents["project-planner-agent"]],
+        count=1,
+        repo_root=temp_git_repo,
+    )
+    assert code == 0
+    assert seen and not seen[0].exists()
+
+    def fail_mixed(_running, _cfg, *, workdir: Path, **_kwargs) -> int:
+        seen.append(workdir)
+        (workdir / "generated.uid").write_text("uid://gen\n", encoding="utf-8")
+        (workdir / "WIP.txt").write_text("real work\n", encoding="utf-8")
+        return 1
+
+    monkeypatch.setattr(sup, "run_skill_once", fail_mixed)
+    code = await run_supervisor(
+        config,
+        [config.agents["project-planner-agent"]],
+        count=1,
+        repo_root=temp_git_repo,
+    )
+    assert code == 0
+    assert len(seen) == 2 and seen[1].exists()
+
+
+@pytest.mark.asyncio
+async def test_cmd_no_progress_bailout_ignores_uid_churn(
+    temp_git_repo: Path, fake_cli: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from agent_orc import supervisor as sup
+    from agent_orc.providers.cmd import EXIT_MAX_TURNS_REACHED
+
+    cfg_dir = temp_git_repo / ".orc"
+    cfg_dir.mkdir(parents=True, exist_ok=True)
+    (cfg_dir / "config.yaml").write_text(
+        yaml.dump(
+            {
+                "orchestrator": {
+                    "cooldown_seconds": 0,
+                    "stagger_seconds": 0,
+                    "worktrees_dir": ".orc/worktrees",
+                    "logs_dir": ".orc/logs",
+                    "pull_before_run": False,
+                    "preserve_unfinished_work": True,
+                    "preserve_ignore_patterns": ["*.uid"],
+                    "max_continuations": 5,
+                    "max_no_progress_continuations": 2,
+                },
+                "providers": {"cmd": {"command": ["cmd", "-p", "{prompt}"]}},
+                "agents": {
+                    "worker": {
+                        "skill": "worker",
+                        "provider": "cmd",
+                        "enabled": True,
+                        "prompt": "do work",
+                    }
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    config = load_config(cfg_dir)
+    calls = 0
+
+    def churn_uid(_running, _cfg, *, workdir: Path, **_kwargs) -> int:
+        nonlocal calls
+        calls += 1
+        (workdir / f"churn-{calls}.uid").write_text(f"uid://{calls}\n", encoding="utf-8")
+        return EXIT_MAX_TURNS_REACHED
+
+    monkeypatch.setattr(sup, "run_skill_once", churn_uid)
+    code = await run_supervisor(
+        config,
+        [config.agents["worker"]],
+        count=1,
+        repo_root=temp_git_repo,
+    )
+    assert code == 0
+    assert calls == 2
+
+
+@pytest.mark.asyncio
+async def test_resumed_exit_zero_touching_only_ignored_uid_deletes_worktree(
+    temp_git_repo: Path, fake_cli: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from agent_orc import supervisor as sup
+    from agent_orc.worktree import create_worktree, write_resume_issue
+
+    cfg_dir = temp_git_repo / ".orc"
+    write_test_config(
+        cfg_dir,
+        fake_cli=fake_cli,
+        agents=["project-planner-agent"],
+        cooldown=0,
+        stagger=0,
+        preserve_unfinished_work=True,
+        preserve_on_exit_zero=True,
+        preserve_ignore_patterns=["*.uid"],
+    )
+    config = load_config(cfg_dir)
+    wt_dir = temp_git_repo / ".orc" / "worktrees"
+    session = create_worktree(temp_git_repo, wt_dir, "project-planner-agent-1")
+    (session.path / "WIP.txt").write_text("existing\n", encoding="utf-8")
+    write_resume_issue(session, "none")
+
+    def touch_uid_only(_running, _cfg, *, workdir: Path, **_kwargs) -> int:
+        (workdir / "recreated.uid").write_text("uid://new\n", encoding="utf-8")
+        return 0
+
+    monkeypatch.setattr(sup, "run_skill_once", touch_uid_only)
+    code = await run_supervisor(
+        config,
+        [config.agents["project-planner-agent"]],
+        count=1,
+        repo_root=temp_git_repo,
+    )
+    assert code == 0
+    assert not session.path.exists()

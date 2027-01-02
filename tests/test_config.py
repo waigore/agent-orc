@@ -18,6 +18,8 @@ from agent_orc.config import (
     resolved_gate_backoff_max_seconds,
     resolved_max_continuations,
     resolved_max_no_progress_continuations,
+    resolved_preserve_ignore_patterns,
+    resolved_preserve_on_exit_zero,
     resolved_preserve_unfinished_work,
     resolved_resume_max_age_seconds,
 )
@@ -810,4 +812,98 @@ def test_resume_max_age_seconds_rejected(tmp_path: Path, value: object) -> None:
     cfg_dir_agent = tmp_path / ".orc-agent"
     _write_agent_config(cfg_dir_agent, _agent_body(resume_max_age_seconds=value))
     with pytest.raises(ConfigError, match="resume_max_age_seconds"):
+        load_config(cfg_dir_agent)
+
+
+def test_preserve_on_exit_zero_default_override_and_chain_inheritance(tmp_path: Path) -> None:
+    cfg_dir = tmp_path / ".orc"
+    _write_agent_config(cfg_dir, _agent_body())
+    cfg = load_config(cfg_dir)
+    assert cfg.orchestrator.preserve_on_exit_zero is False
+    assert cfg.agents["a"].preserve_on_exit_zero is None
+    assert resolved_preserve_on_exit_zero(cfg.agents["a"], cfg.orchestrator) is False
+
+    cfg_dir_override = tmp_path / ".orc-override"
+    body = _agent_body(preserve_on_exit_zero=True)
+    body["orchestrator"] = {"preserve_on_exit_zero": False}
+    body["agents"]["c"] = {"enabled": True, "chain": ["a"]}
+    _write_agent_config(cfg_dir_override, body)
+    cfg_override = load_config(cfg_dir_override)
+    assert (
+        resolved_preserve_on_exit_zero(cfg_override.agents["a"], cfg_override.orchestrator) is True
+    )
+    assert cfg_override.agents["c"].chain is not None
+    assert (
+        resolved_preserve_on_exit_zero(cfg_override.agents["c"].chain[0], cfg_override.orchestrator)
+        is True
+    )
+
+
+@pytest.mark.parametrize("value", [0, 1, "true", "false"])
+def test_preserve_on_exit_zero_rejected(tmp_path: Path, value: object) -> None:
+    cfg_dir = tmp_path / ".orc"
+    body = _agent_body()
+    body["orchestrator"] = {"preserve_on_exit_zero": value}
+    _write_agent_config(cfg_dir, body)
+    with pytest.raises(ConfigError, match="preserve_on_exit_zero"):
+        load_config(cfg_dir)
+
+    cfg_dir_agent = tmp_path / ".orc-agent"
+    _write_agent_config(cfg_dir_agent, _agent_body(preserve_on_exit_zero=value))
+    with pytest.raises(ConfigError, match="preserve_on_exit_zero"):
+        load_config(cfg_dir_agent)
+
+
+def test_preserve_ignore_patterns_default_override_and_chain_inheritance(tmp_path: Path) -> None:
+    cfg_dir = tmp_path / ".orc"
+    _write_agent_config(cfg_dir, _agent_body())
+    cfg = load_config(cfg_dir)
+    assert cfg.orchestrator.preserve_ignore_patterns == []
+    assert cfg.agents["a"].preserve_ignore_patterns is None
+    assert resolved_preserve_ignore_patterns(cfg.agents["a"], cfg.orchestrator) == []
+
+    cfg_dir_override = tmp_path / ".orc-override"
+    body = _agent_body(preserve_ignore_patterns=[])
+    body["orchestrator"] = {"preserve_ignore_patterns": ["*.uid", ".godot/**"]}
+    body["agents"]["b"] = {
+        "skill": "b",
+        "provider": "p",
+        "enabled": True,
+        "prompt": "hi",
+        "preserve_ignore_patterns": [" *.tmp "],
+    }
+    body["agents"]["c"] = {"enabled": True, "chain": ["a", "b"]}
+    _write_agent_config(cfg_dir_override, body)
+    cfg_override = load_config(cfg_dir_override)
+    assert cfg_override.orchestrator.preserve_ignore_patterns == ["*.uid", ".godot/**"]
+    assert (
+        resolved_preserve_ignore_patterns(cfg_override.agents["a"], cfg_override.orchestrator) == []
+    )
+    assert resolved_preserve_ignore_patterns(
+        cfg_override.agents["b"], cfg_override.orchestrator
+    ) == ["*.tmp"]
+    assert cfg_override.agents["c"].chain is not None
+    assert (
+        resolved_preserve_ignore_patterns(
+            cfg_override.agents["c"].chain[0], cfg_override.orchestrator
+        )
+        == []
+    )
+    assert resolved_preserve_ignore_patterns(
+        cfg_override.agents["c"].chain[1], cfg_override.orchestrator
+    ) == ["*.tmp"]
+
+
+@pytest.mark.parametrize("value", ["*.uid", [123], [""], ["  "], True])
+def test_preserve_ignore_patterns_rejected(tmp_path: Path, value: object) -> None:
+    cfg_dir = tmp_path / ".orc"
+    body = _agent_body()
+    body["orchestrator"] = {"preserve_ignore_patterns": value}
+    _write_agent_config(cfg_dir, body)
+    with pytest.raises(ConfigError, match="preserve_ignore_patterns"):
+        load_config(cfg_dir)
+
+    cfg_dir_agent = tmp_path / ".orc-agent"
+    _write_agent_config(cfg_dir_agent, _agent_body(preserve_ignore_patterns=value))
+    with pytest.raises(ConfigError, match="preserve_ignore_patterns"):
         load_config(cfg_dir_agent)
