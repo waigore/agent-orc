@@ -3,11 +3,12 @@
 from __future__ import annotations
 
 import logging
+import logging.handlers
 from datetime import UTC, datetime
 from pathlib import Path
 
 
-def setup_orchestrator_logging(logs_dir: Path) -> Path:
+def setup_orchestrator_logging(logs_dir: Path, *, retention_days: int = 5) -> Path:
     logs_dir.mkdir(parents=True, exist_ok=True)
     path = logs_dir / "orchestrator.log"
     root = logging.getLogger("agent_orc")
@@ -15,7 +16,14 @@ def setup_orchestrator_logging(logs_dir: Path) -> Path:
     root.handlers.clear()
 
     fmt = logging.Formatter("%(asctime)s %(levelname)s [%(name)s] %(message)s")
-    fh = logging.FileHandler(path, encoding="utf-8")
+    fh = logging.handlers.TimedRotatingFileHandler(
+        path,
+        when="midnight",
+        interval=1,
+        backupCount=max(0, retention_days),
+        encoding="utf-8",
+        utc=True,
+    )
     fh.setFormatter(fmt)
     fh.setLevel(logging.DEBUG)
     sh = logging.StreamHandler()

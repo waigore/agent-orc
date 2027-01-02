@@ -4,9 +4,14 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import os
+import secrets
 from dataclasses import replace
+from datetime import timedelta
 from pathlib import Path
 
+from agent_orc import messaging
+from agent_orc.api import ApiContext, start_control_server
 from agent_orc.assignment import (
     UNASSIGNED_ISSUE,
     IssueListError,
@@ -14,6 +19,7 @@ from agent_orc.assignment import (
     list_issue_candidates,
     render_agent_prompt,
 )
+from agent_orc.client import check_health
 from agent_orc.config import (
     AgentConfig,
     AppConfig,
@@ -31,6 +37,7 @@ from agent_orc.config import (
 )
 from agent_orc.crew.factory import run_skill_once
 from agent_orc.gate import gate_passes, next_gate_backoff
+from agent_orc.housekeeping import run_housekeeping
 from agent_orc.providers.agy import is_agy_command
 from agent_orc.providers.cmd import (
     EXIT_MAX_TURNS_REACHED,
@@ -39,6 +46,20 @@ from agent_orc.providers.cmd import (
 )
 from agent_orc.schedule import cron_matches, minute_floor, schedule_now, scheduled_agent_names
 from agent_orc.shutdown import OpenCodeSessionRef, ShutdownController
+from agent_orc.state import (
+    DaemonState,
+    RunRecord,
+    SlotState,
+    daemon_discovery_path,
+    find_usage_for_log,
+    iso_utc,
+    make_run_identity,
+    pid_is_alive,
+    read_discovery,
+    remove_discovery_if_owned,
+    utc_now,
+    write_discovery_file,
+)
 from agent_orc.worktree import (
     WorktreeSession,
     create_worktree,
@@ -73,6 +94,111 @@ def chain_step_worktree_key(
 ) -> str:
     safe_step = step_name.replace(":", "-").replace("/", "-")
     return f"{agent_name}-{parallel_id}-s{step_index + 1}-{safe_step}"
+
+
+def _wake_iso(seconds: float) -> str:
+    return iso_utc(utc_now() + timedelta(seconds=max(0.0, seconds)))
+
+
+def _set_slot(
+    state: DaemonState,
+    slot: SlotState | None,
+    new_state: str | None = None,
+    **fields: object,
+) -> None:
+    if slot is None:
+        return
+    if new_state is not None:
+        slot.state = new_state
+    for key, value in fields.items():
+        setattr(slot, key, value)
+    state.update_slot(slot)
+
+
+async def _maybe_write_discovery(
+    config: AppConfig,
+    ctx: ApiContext,
+    *,
+    count: int | None,
+) -> Path | None:
+    path = daemon_discovery_path(config.config_dir)
+    if count is not None:
+        existing = read_discovery(path)
+        if existing is not None:
+            owner_pid = existing.get("pid")
+            host = existing.get("host")
+            port = existing.get("port")
+            token = existing.get("token")
+            if (
+                isinstance(owner_pid, int)
+                and owner_pid != os.getpid()
+                and pid_is_alive(owner_pid)
+                and isinstance(host, str)
+                and isinstance(port, int)
+                and isinstance(token, str)
+            ):
+                healthy = await asyncio.to_thread(check_health, host, port, token, timeout=1.0)
+                if healthy:
+                    logger.warning(
+                        "another daemon (pid %s) owns %s; finite run will not overwrite it",
+                        owner_pid,
+                        path,
+                    )
+                    return None
+    return write_discovery_file(
+        config.config_dir,
+        host=ctx.host,
+        port=ctx.port,
+        token=ctx.token,
+        repo_root=ctx.repo_root,
+        logs_dir=ctx.logs_dir,
+        version=ctx.version,
+        started_at=ctx.started_at,
+    )
+
+
+async def _run_housekeeping_once(
+    state: DaemonState,
+    logs_dir: Path,
+    retention_days: int,
+) -> None:
+    report = await asyncio.to_thread(
+        run_housekeeping,
+        logs_dir,
+        retention_days=retention_days,
+        active_log_paths=state.active_log_paths(),
+        active_run_ids=set(state.active_runs),
+    )
+    state.last_housekeeping = report.ran_at
+    messaging.publish("housekeeping.done", report.to_dict())
+
+
+async def _sleep_with_shutdown(seconds: float, shutdown: ShutdownController) -> None:
+    if seconds <= 0:
+        return
+    loop = asyncio.get_event_loop()
+    end = loop.time() + seconds
+    while loop.time() < end:
+        if shutdown.shutting_down:
+            return
+        await asyncio.sleep(min(0.5, end - loop.time()))
+
+
+async def _housekeeping_loop(
+    state: DaemonState,
+    logs_dir: Path,
+    retention_days: int,
+    interval_seconds: float,
+    shutdown: ShutdownController,
+) -> None:
+    while True:
+        await _sleep_with_shutdown(interval_seconds, shutdown)
+        if shutdown.shutting_down:
+            return
+        try:
+            await _run_housekeeping_once(state, logs_dir, retention_days)
+        except Exception:
+            logger.exception("periodic housekeeping failed")
 
 
 async def _find_slot_resumable(
@@ -273,31 +399,12 @@ async def run_supervisor(
     logs_dir.mkdir(parents=True, exist_ok=True)
     worktrees_dir.mkdir(parents=True, exist_ok=True)
     ownership = IssueOwnership()
+    state = DaemonState()
 
     scheduled_names = scheduled_agent_names(config)
     selected_by_name = {a.name: a for a in agents}
     recurring = [a for a in agents if a.name not in scheduled_names]
     recurring_slots = _expand_slots(recurring)
-
-    tasks: list[asyncio.Task[int]] = [
-        asyncio.create_task(
-            _skill_loop(
-                config,
-                agent,
-                parallel_id=parallel_id,
-                index=index,
-                count=count,
-                shutdown=ctl,
-                repo_root=root,
-                worktrees_dir=worktrees_dir,
-                logs_dir=logs_dir,
-                ownership=ownership,
-                resume_unfinished=resume_unfinished,
-            ),
-            name=f"skill:{agent.name}#{parallel_id}",
-        )
-        for index, (agent, parallel_id) in enumerate(recurring_slots)
-    ]
 
     schedule_meta: list[tuple[ScheduleConfig, AgentConfig, int]] = []
     for schedule in config.schedules.values():
@@ -308,42 +415,130 @@ async def run_supervisor(
             for parallel_id in range(1, agent.parallel_run + 1):
                 schedule_meta.append((schedule, agent, parallel_id))
 
-    base_index = len(recurring_slots)
-    for offset, (schedule, agent, parallel_id) in enumerate(schedule_meta):
-        tasks.append(
-            asyncio.create_task(
-                _schedule_loop(
-                    config,
-                    schedule,
-                    agent,
-                    parallel_id=parallel_id,
-                    index=base_index + offset,
-                    count=count,
-                    shutdown=ctl,
-                    repo_root=root,
-                    worktrees_dir=worktrees_dir,
-                    logs_dir=logs_dir,
-                    ownership=ownership,
-                    resume_unfinished=resume_unfinished,
-                ),
-                name=f"schedule:{schedule.name}:{agent.name}#{parallel_id}",
+    server_handle = None
+    discovery_path: Path | None = None
+    housekeeping_task: asyncio.Task[None] | None = None
+    tasks: list[asyncio.Task[int]] = []
+
+    try:
+        if config.orchestrator.control_enabled:
+            ctx = ApiContext(
+                state=state,
+                config=config,
+                token=secrets.token_urlsafe(32),
+                repo_root=root,
+                logs_dir=logs_dir,
+                worktrees_dir=worktrees_dir,
+                host=config.orchestrator.control_host,
+                port=config.orchestrator.control_port,
             )
-        )
+            server_handle = await start_control_server(ctx)
+            discovery_path = await _maybe_write_discovery(config, ctx, count=count)
 
-    if not tasks:
-        logger.error("no agent slots to run")
-        return 1
+        retention_days = config.orchestrator.log_retention_days
+        await _run_housekeeping_once(state, logs_dir, retention_days)
+        interval = config.orchestrator.housekeeping_interval_seconds
+        if interval > 0:
+            housekeeping_task = asyncio.create_task(
+                _housekeeping_loop(state, logs_dir, retention_days, interval, ctl),
+                name="housekeeping",
+            )
 
-    results = await asyncio.gather(*tasks, return_exceptions=True)
-    exit_code = 0
-    labels = [t.get_name() for t in tasks]
-    for label, result in zip(labels, results, strict=True):
-        if isinstance(result, Exception):
-            logger.error("%s failed: %s", label, result)
-            exit_code = 1
-        elif isinstance(result, int) and result != 0:
-            exit_code = result
-    return exit_code
+        for index, (agent, parallel_id) in enumerate(recurring_slots):
+            kind = "composite" if is_composite(agent) else "leaf"
+            slot = SlotState(
+                slot_id=f"{agent.name}#{parallel_id}",
+                agent=agent.name,
+                parallel_id=parallel_id,
+                kind=kind,
+                schedule=None,
+                state="starting",
+            )
+            state.register_slot(slot)
+            tasks.append(
+                asyncio.create_task(
+                    _skill_loop(
+                        config,
+                        agent,
+                        parallel_id=parallel_id,
+                        index=index,
+                        count=count,
+                        shutdown=ctl,
+                        repo_root=root,
+                        worktrees_dir=worktrees_dir,
+                        logs_dir=logs_dir,
+                        ownership=ownership,
+                        resume_unfinished=resume_unfinished,
+                        state=state,
+                        slot=slot,
+                    ),
+                    name=f"skill:{agent.name}#{parallel_id}",
+                )
+            )
+
+        base_index = len(recurring_slots)
+        for offset, (schedule, agent, parallel_id) in enumerate(schedule_meta):
+            slot = SlotState(
+                slot_id=f"{schedule.name}:{agent.name}#{parallel_id}",
+                agent=agent.name,
+                parallel_id=parallel_id,
+                kind="schedule",
+                schedule=schedule.name,
+                state="starting",
+            )
+            state.register_slot(slot)
+            tasks.append(
+                asyncio.create_task(
+                    _schedule_loop(
+                        config,
+                        schedule,
+                        agent,
+                        parallel_id=parallel_id,
+                        index=base_index + offset,
+                        count=count,
+                        shutdown=ctl,
+                        repo_root=root,
+                        worktrees_dir=worktrees_dir,
+                        logs_dir=logs_dir,
+                        ownership=ownership,
+                        resume_unfinished=resume_unfinished,
+                        state=state,
+                        slot=slot,
+                    ),
+                    name=f"schedule:{schedule.name}:{agent.name}#{parallel_id}",
+                )
+            )
+
+        if not tasks:
+            logger.error("no agent slots to run")
+            return 1
+
+        results = await asyncio.gather(*tasks, return_exceptions=True)
+        exit_code = 0
+        labels = [t.get_name() for t in tasks]
+        for label, result in zip(labels, results, strict=True):
+            if isinstance(result, Exception):
+                logger.error("%s failed: %s", label, result)
+                exit_code = 1
+            elif isinstance(result, int) and result != 0:
+                exit_code = result
+        return exit_code
+    finally:
+        for slot in list(state.slots.values()):
+            if slot.state != "stopped":
+                _set_slot(state, slot, "stopped", current_run_id=None, next_wake_at=None)
+        if housekeeping_task is not None:
+            housekeeping_task.cancel()
+            try:
+                await housekeeping_task
+            except asyncio.CancelledError:
+                pass
+            except Exception:
+                logger.exception("housekeeping task failed")
+        if server_handle is not None:
+            await server_handle.stop()
+        if discovery_path is not None:
+            remove_discovery_if_owned(discovery_path)
 
 
 def _expand_slots(agents: list[AgentConfig]) -> list[tuple[AgentConfig, int]]:
@@ -367,6 +562,8 @@ async def _skill_loop(
     logs_dir: Path,
     ownership: IssueOwnership,
     resume_unfinished: bool = True,
+    state: DaemonState,
+    slot: SlotState,
 ) -> int:
     orch = config.orchestrator
     if index > 0 and orch.stagger_seconds > 0:
@@ -384,6 +581,8 @@ async def _skill_loop(
             logs_dir=logs_dir,
             ownership=ownership,
             resume_unfinished=resume_unfinished,
+            state=state,
+            slot=slot,
         )
 
     runs_done = 0
@@ -408,7 +607,15 @@ async def _skill_loop(
             consecutive_misses,
             delay,
         )
+        _set_slot(
+            state,
+            slot,
+            "backoff",
+            consecutive_misses=consecutive_misses,
+            next_wake_at=_wake_iso(delay),
+        )
         await _sleep_interruptible(delay, shutdown)
+        _set_slot(state, slot, next_wake_at=None)
 
     while True:
         if shutdown.shutting_down:
@@ -422,6 +629,7 @@ async def _skill_loop(
             )
             return 0
 
+        _set_slot(state, slot, "gating", consecutive_misses=consecutive_misses, next_wake_at=None)
         fired = await _leaf_attempt(
             config,
             agent,
@@ -434,6 +642,8 @@ async def _skill_loop(
             logs_dir=logs_dir,
             worktree_key=f"{agent.name}-{parallel_id}",
             resume_unfinished=resume_unfinished,
+            state=state,
+            slot=slot,
         )
         if not fired:
             await miss("gate or claim miss")
@@ -441,6 +651,14 @@ async def _skill_loop(
 
         consecutive_misses = 0
         runs_done += 1
+        _set_slot(
+            state,
+            slot,
+            "idle",
+            runs_completed=runs_done,
+            consecutive_misses=0,
+            next_wake_at=None,
+        )
         if count is not None and runs_done >= count:
             logger.info(
                 "skill loop finished: %s slot %s (%s runs)",
@@ -452,7 +670,9 @@ async def _skill_loop(
 
         cooldown = resolved_cooldown_seconds(agent, orch)
         if cooldown > 0:
+            _set_slot(state, slot, "cooldown", next_wake_at=_wake_iso(cooldown))
             await _sleep_interruptible(cooldown, shutdown)
+            _set_slot(state, slot, next_wake_at=None)
 
 
 async def _chain_loop(
@@ -467,6 +687,8 @@ async def _chain_loop(
     logs_dir: Path,
     ownership: IssueOwnership,
     resume_unfinished: bool = True,
+    state: DaemonState,
+    slot: SlotState,
 ) -> int:
     orch = config.orchestrator
     runs_done = 0
@@ -496,7 +718,16 @@ async def _chain_loop(
             consecutive_misses,
             delay,
         )
+        _set_slot(
+            state,
+            slot,
+            "backoff",
+            consecutive_misses=consecutive_misses,
+            current_step=None,
+            next_wake_at=_wake_iso(delay),
+        )
         await _sleep_interruptible(delay, shutdown)
+        _set_slot(state, slot, next_wake_at=None)
 
     while True:
         if shutdown.shutting_down:
@@ -510,6 +741,7 @@ async def _chain_loop(
             )
             return 0
 
+        _set_slot(state, slot, "gating", consecutive_misses=consecutive_misses, next_wake_at=None)
         fired = await _chain_attempt(
             config,
             agent,
@@ -520,17 +752,23 @@ async def _chain_loop(
             worktrees_dir=worktrees_dir,
             logs_dir=logs_dir,
             resume_unfinished=resume_unfinished,
+            state=state,
+            slot=slot,
         )
         if not fired:
             await miss("gate miss")
             continue
 
         consecutive_misses = 0
+        _set_slot(state, slot, "idle", current_step=None, consecutive_misses=0)
         cooldown = resolved_cooldown_seconds(agent, orch)
         if cooldown > 0:
+            _set_slot(state, slot, "cooldown", next_wake_at=_wake_iso(cooldown))
             await _sleep_interruptible(cooldown, shutdown)
+            _set_slot(state, slot, next_wake_at=None)
 
         runs_done += 1
+        _set_slot(state, slot, "idle", runs_completed=runs_done, consecutive_misses=0)
         if count is not None and runs_done >= count:
             logger.info(
                 "chain loop finished: %s slot %s (%s passes)",
@@ -555,6 +793,8 @@ async def _schedule_loop(
     logs_dir: Path,
     ownership: IssueOwnership,
     resume_unfinished: bool = True,
+    state: DaemonState,
+    slot: SlotState,
 ) -> int:
     orch = config.orchestrator
     if index > 0 and orch.stagger_seconds > 0:
@@ -574,6 +814,7 @@ async def _schedule_loop(
         orch.timezone,
         count,
     )
+    _set_slot(state, slot, "waiting_schedule")
 
     if (
         await _schedule_should_resume_now(
@@ -593,6 +834,7 @@ async def _schedule_loop(
             agent.name,
             parallel_id,
         )
+        _set_slot(state, slot, "gating")
         if is_composite(agent):
             fired = await _chain_attempt(
                 config,
@@ -605,6 +847,9 @@ async def _schedule_loop(
                 logs_dir=logs_dir,
                 apply_step_cooldowns=False,
                 resume_unfinished=resume_unfinished,
+                state=state,
+                slot=slot,
+                schedule_name=schedule.name,
             )
         else:
             fired = await _leaf_attempt(
@@ -619,9 +864,13 @@ async def _schedule_loop(
                 logs_dir=logs_dir,
                 worktree_key=f"{schedule.name}-{agent.name}-{parallel_id}",
                 resume_unfinished=resume_unfinished,
+                state=state,
+                slot=slot,
+                schedule_name=schedule.name,
             )
         if fired:
             fires_done += 1
+            _set_slot(state, slot, "waiting_schedule", runs_completed=fires_done)
             if count is not None and fires_done >= count:
                 logger.info(
                     "schedule loop finished: %s agent %s slot %s (%s fires)",
@@ -631,6 +880,8 @@ async def _schedule_loop(
                     fires_done,
                 )
                 return 0
+        else:
+            _set_slot(state, slot, "waiting_schedule", runs_completed=fires_done)
 
     while True:
         if shutdown.shutting_down:
@@ -659,6 +910,7 @@ async def _schedule_loop(
                 floored.isoformat(timespec="minutes"),
                 orch.timezone,
             )
+            _set_slot(state, slot, "gating", next_wake_at=None)
             if is_composite(agent):
                 fired = await _chain_attempt(
                     config,
@@ -671,6 +923,9 @@ async def _schedule_loop(
                     logs_dir=logs_dir,
                     apply_step_cooldowns=False,
                     resume_unfinished=resume_unfinished,
+                    state=state,
+                    slot=slot,
+                    schedule_name=schedule.name,
                 )
             else:
                 fired = await _leaf_attempt(
@@ -685,9 +940,13 @@ async def _schedule_loop(
                     logs_dir=logs_dir,
                     worktree_key=f"{schedule.name}-{agent.name}-{parallel_id}",
                     resume_unfinished=resume_unfinished,
+                    state=state,
+                    slot=slot,
+                    schedule_name=schedule.name,
                 )
             if fired:
                 fires_done += 1
+                _set_slot(state, slot, "waiting_schedule", runs_completed=fires_done)
                 if count is not None and fires_done >= count:
                     logger.info(
                         "schedule loop finished: %s agent %s slot %s (%s fires)",
@@ -698,14 +957,19 @@ async def _schedule_loop(
                     )
                     return 0
             else:
+                _set_slot(state, slot, "waiting_schedule", runs_completed=fires_done)
                 logger.info(
                     "schedule %s agent %s slot %s tick miss (gate/claim); waiting for next cron",
                     schedule.name,
                     agent.name,
                     parallel_id,
                 )
+        else:
+            _set_slot(state, slot, "waiting_schedule", runs_completed=fires_done)
 
-        await _sleep_interruptible(poll if poll > 0 else 0.2, shutdown)
+        sleep_for = poll if poll > 0 else 0.2
+        _set_slot(state, slot, next_wake_at=_wake_iso(sleep_for))
+        await _sleep_interruptible(sleep_for, shutdown)
 
 
 async def _leaf_attempt(
@@ -721,8 +985,12 @@ async def _leaf_attempt(
     logs_dir: Path,
     worktree_key: str,
     resume_unfinished: bool = True,
+    state: DaemonState,
+    slot: SlotState,
+    schedule_name: str | None = None,
 ) -> bool:
     """Gate → optional claim → run. Returns True when a run was started."""
+    _set_slot(state, slot, "gating")
     passed = await asyncio.to_thread(gate_passes, agent, cwd=repo_root)
     if not passed:
         return False
@@ -730,6 +998,7 @@ async def _leaf_attempt(
     issue_label = UNASSIGNED_ISSUE
     claimed: int | None = None
     if agent.parallel_run > 1 and agent.issues is not None:
+        _set_slot(state, slot, "claiming")
         claimed_issue = await _claim_issues(
             label=f"{agent.name} slot {parallel_id}",
             owner=owner,
@@ -760,6 +1029,10 @@ async def _leaf_attempt(
         logs_dir=logs_dir,
         worktree_key=worktree_key,
         resume_unfinished=resume_unfinished,
+        state=state,
+        slot=slot,
+        composite=None,
+        schedule=schedule_name,
     )
     return True
 
@@ -776,6 +1049,9 @@ async def _chain_attempt(
     logs_dir: Path,
     apply_step_cooldowns: bool = True,
     resume_unfinished: bool = True,
+    state: DaemonState,
+    slot: SlotState,
+    schedule_name: str | None = None,
 ) -> bool:
     """
     Composite gate → ordered steps. Returns True when the composite gate passed
@@ -791,6 +1067,7 @@ async def _chain_attempt(
         if shutdown.shutting_down:
             return True
 
+        _set_slot(state, slot, "gating", current_step=step.name)
         step_passed = await asyncio.to_thread(gate_passes, step, cwd=repo_root)
         if not step_passed:
             logger.info(
@@ -806,6 +1083,7 @@ async def _chain_attempt(
         owner = f"{step.name}#{parallel_id}"
         worktree_key = chain_step_worktree_key(agent.name, parallel_id, step_index, step.name)
         if step.issues is not None:
+            _set_slot(state, slot, "claiming", current_step=step.name)
             claimed_issue = await _claim_issues(
                 label=f"{agent.name} slot {parallel_id} step {step.name}",
                 owner=owner,
@@ -842,13 +1120,21 @@ async def _chain_attempt(
             logs_dir=logs_dir,
             worktree_key=worktree_key,
             resume_unfinished=resume_unfinished,
+            state=state,
+            slot=slot,
+            composite=agent.name,
+            schedule=schedule_name,
+            step_name=step.name,
         )
 
         if apply_step_cooldowns:
             step_cooldown = resolved_cooldown_seconds(step, orch)
             if step_cooldown > 0:
+                _set_slot(state, slot, "cooldown", next_wake_at=_wake_iso(step_cooldown))
                 await _sleep_interruptible(step_cooldown, shutdown)
+                _set_slot(state, slot, next_wake_at=None)
 
+    _set_slot(state, slot, current_step=None)
     return True
 
 
@@ -867,6 +1153,11 @@ async def _execute_run(
     logs_dir: Path,
     worktree_key: str,
     resume_unfinished: bool = True,
+    state: DaemonState,
+    slot: SlotState | None = None,
+    composite: str | None = None,
+    schedule: str | None = None,
+    step_name: str | None = None,
 ) -> None:
     orch = config.orchestrator
     session: WorktreeSession | None = None
@@ -874,9 +1165,33 @@ async def _execute_run(
     drop_stale_resumed = False
     made_progress = False
     code = 1
+    iterations_run = 0
     preserve = resolved_preserve_unfinished_work(agent, orch)
     preserve_on_zero = resolved_preserve_on_exit_zero(agent, orch)
     ignore_patterns = tuple(resolved_preserve_ignore_patterns(agent, orch))
+    run_id, log_path = make_run_identity(logs_dir, agent.name, parallel_id)
+    record = RunRecord(
+        run_id=run_id,
+        agent=agent.name,
+        composite=composite,
+        schedule=schedule,
+        parallel_id=parallel_id,
+        provider=agent.provider or None,
+        skill=agent.skill or None,
+        issue=issue_label,
+        status="running",
+        started_at=iso_utc(),
+        log_path=str(log_path),
+    )
+    state.start_run(record)
+    _set_slot(
+        state,
+        slot,
+        "running",
+        current_run_id=run_id,
+        current_issue=issue_label,
+        current_step=step_name,
+    )
     try:
         if orch.pull_before_run:
             await asyncio.to_thread(pull_repo, repo_root, orch.default_branch)
@@ -906,6 +1221,9 @@ async def _execute_run(
                 worktree_key,
                 base_branch=orch.default_branch,
             )
+        record.resumed = resumed
+        record.workdir = str(session.path)
+        record.branch = session.branch
         session.preserve_unfinished = preserve
         session.ignore_patterns = ignore_patterns
         if not resumed or read_resume_issue(session) != issue_label:
@@ -916,6 +1234,7 @@ async def _execute_run(
         soft_interrupt = is_agy_command(provider_template) or is_cmd_command(provider_template)
 
         def on_pid(pid: int) -> None:
+            record.pid = pid
             shutdown.register_pid(pid, soft_interrupt=soft_interrupt)
 
         def on_pid_done(pid: int) -> None:
@@ -952,6 +1271,7 @@ async def _execute_run(
         no_progress_streak = 0
         code = 1
         for iteration in range(1, max_iterations + 1):
+            iterations_run = iteration
             if iteration == 1 and resumed:
                 prompt = build_resume_prompt(base_prompt)
             elif iteration == 1:
@@ -976,6 +1296,8 @@ async def _execute_run(
                 on_opencode_session_done=on_opencode_session_done,
                 parallel_id=parallel_id,
                 issue=issue_label,
+                log_path=log_path,
+                append_log=iteration > 1,
             )
             if (
                 is_cmd
@@ -1048,6 +1370,9 @@ async def _execute_run(
                     and (code != 0 or shutdown.shutting_down or preserve_on_zero)
                     and worktree_has_unfinished_work(session)
                 )
+                record.workdir = str(session.path)
+                record.branch = session.branch
+                record.worktree_preserved = should_preserve
                 if should_preserve:
                     if not resumed or made_progress:
                         await asyncio.to_thread(touch_resume_meta, session)
@@ -1061,6 +1386,25 @@ async def _execute_run(
                 else:
                     await asyncio.to_thread(delete_worktree, session)
                 shutdown.unregister_worktree(session)
+            try:
+                record.exit_code = code
+                record.iterations = max(1, iterations_run)
+                record.status = "succeeded" if code == 0 else "failed"
+                record.usage = find_usage_for_log(logs_dir, str(log_path))
+                state.finish_run(record, logs_dir)
+            except Exception:
+                logger.exception("failed to record run %s", run_id)
+            _set_slot(
+                state,
+                slot,
+                "idle",
+                current_run_id=None,
+                current_issue=None,
+                current_step=None,
+                last_run_at=record.finished_at,
+                last_exit_code=code,
+                next_wake_at=None,
+            )
 
 
 async def _sleep_interruptible(seconds: float, shutdown: ShutdownController) -> None:

@@ -42,6 +42,11 @@ Primary use case: provider `--model` strings (and other argv/path/prompt values)
 - `preserve_on_exit_zero` (default **false**): opt-in boolean to also keep dirty/unpushed worktrees when the provider CLI exits `0` (for providers that stop early without returning a non-zero exit code).
 - `preserve_ignore_patterns` (default **`[]`**, list of non-empty glob strings): filename or repo-relative path patterns (e.g. `["*.uid", ".godot/**"]`) ignored when checking worktree dirtiness and computing worktree fingerprints. Useful for tool-generated debris (like stray Godot `.uid` files) that should not be gitignored yet should not keep a worktree alive or count as progress.
 - `resume_max_age_seconds` (default **86400**, number `>= 0`): maximum age in seconds since a preserved worktree's last recorded activity (`updated_at` in `.orc-resume.json`, falling back to the directory timestamp or mtime) before it is discarded instead of resumed. `0` disables age expiry.
+- `control_enabled` (default **true**): start the local control HTTP server while the supervisor runs. Set `false` to disable the API and discovery file entirely.
+- `control_host` (default **`127.0.0.1`**): loopback host for the control server. Only `127.0.0.1`, `::1`, or `localhost` are accepted; any other value fails config load with `ConfigError` so the server cannot be exposed over the network.
+- `control_port` (default **0**): control server port. `0` picks an automatic free port so multiple projects never collide; must be an integer between `0` and `65535` (booleans rejected).
+- `log_retention_days` (default **5**, integer `>= 0`): expire run logs, `.hermes-usage.json` sidecars, rotated `orchestrator.log.*` backups, and old `runs.jsonl` rows older than this many days. `0` disables pruning and compaction and keeps all rotated orchestrator backups.
+- `housekeeping_interval_seconds` (default **3600**, finite number `>= 0`): how often periodic housekeeping runs after the startup pass. `0` disables the background timer while keeping the startup and manual (`orcctl housekeeping run` / `POST /v1/housekeeping/run`) runs.
 
 ## Providers
 

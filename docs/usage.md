@@ -8,7 +8,7 @@ From this repository:
 uv sync --group dev
 ```
 
-Or install the package (editable or from a published distribution) so `agent-orc` is on your `PATH`.
+Or install the package (editable or from a published distribution) so `agent-orc` and `orcctl` are on your `PATH`.
 
 Requires `git` and (for shipped example gates / e2e) `gh`. Provider CLIs (`grok` / `hermes` / `opencode` / `agy` / `cmd`) must be on `PATH` when not overridden in the target project’s config. `cursor-agent` is optional (unified Grok Build argv0 after `cursor-agent update --channel grok`).
 
@@ -53,6 +53,40 @@ Both `--purge-worktrees` and `--no-resume` can also be passed through `./orc-dae
 
 Startup multi-select (TTY, no `--yes`/`--agents`) defaults to every enabled agent checked.
 
+## Control CLI (`orcctl`)
+
+`orcctl` is a fast, stdlib-only client for the local control API that the supervisor exposes while it runs. Global flags are accepted before or after the subcommand: `--repo-root PATH` (default cwd), `--config-dir PATH` (default `<repo-root>/.orc`), `--json`, and `--timeout SECONDS` (default `10`).
+
+```bash
+uv run orcctl --repo-root /path/to/project status
+uv run orcctl --repo-root /path/to/project slots --agent planner --state running
+uv run orcctl --repo-root /path/to/project runs --since 24h --limit 20
+uv run orcctl --repo-root /path/to/project stats --agent planner
+uv run orcctl --repo-root /path/to/project logs <run_id> --tail 200
+uv run orcctl --repo-root /path/to/project logs <run_id> --follow
+uv run orcctl --repo-root /path/to/project events --topics run.start,run.end
+uv run orcctl --repo-root /path/to/project worktrees
+uv run orcctl --repo-root /path/to/project config show
+uv run orcctl --repo-root /path/to/project housekeeping run
+```
+
+| Command | Live / offline | Notes |
+|---------|----------------|-------|
+| `status` | live only | daemon pid/version/uptime, slot counts, active runs, last housekeeping |
+| `slots [--agent] [--state]` | live only | live slot state (`starting`, `gating`, `claiming`, `running`, `cooldown`, `backoff`, `waiting_schedule`, `paused`, `draining`, `stopped`) |
+| `worktrees` | live or offline | active flags, issue, dirty/untracked counts, commits ahead, age |
+| `runs [--agent] [--status] [--issue] [--since] [--limit N]` | live or offline | newest first; `--since` takes ISO or relative `30m`/`24h`/`7d` |
+| `stats [--agent] [--since]` | live or offline | joins `runs.jsonl` and `usage.jsonl` |
+| `logs <run_id> [--tail N] [--offset B] [--limit B] [--follow]` | live, offline, or live-only with `--follow` | default `--tail 200`; `--follow` streams events |
+| `events [--topics a,b] [--limit N]` | live only | NDJSON events in `--json`; keepalive comments every 15s |
+| `config show` | live or offline | effective config (YAML in plain mode, JSON object with `overrides`) |
+| `housekeeping run` | live or offline | prune expired logs and compact `runs.jsonl` now |
+
+- **Exit codes**: `0` success, `1` runtime/HTTP/timeout error, `2` usage or config error, `3` conflict (`409`), `4` daemon not running/unreachable.
+- **`--json`**: always emits valid JSON on stdout with `"schema_version": 1` and `"ok": true|false`; streaming commands (`events`, `logs --follow`) emit one JSON object per line. Stderr stays clean in `--json` mode. Without `--json`, plain text goes to stdout and errors to stderr, with no ANSI color codes.
+- **Offline fallback**: when no daemon is listening, `runs`, `stats`, `logs` (non-following), `worktrees`, `config show`, and `housekeeping run` read `runs.jsonl`/`usage.jsonl` and the logs directory directly from disk and mark their JSON output `"offline": true`.
+- **Discovery & auth**: the daemon writes `<config_dir>/daemon.json` atomically (0600) with `schema_version`, `pid`, `host`, `port`, `token`, `repo_root`, `config_dir`, `logs_dir`, `started_at`, and `version`. The token (`secrets.token_urlsafe(32)`) is never logged or returned by the API; every `/v1/*` request needs `Authorization: Bearer <token>`. The control server binds loopback only (`127.0.0.1`, `::1`, or `localhost`) and defaults to an automatic free port (`control_port: 0`). Startup removes `daemon.json` only when its recorded `pid` is the exiting process; a finite `-n` run does not overwrite the discovery file of another live, healthy daemon.
+
 ## Background daemon
 
 From this checkout, [`orc-daemon.sh`](../orc-daemon.sh) backgrounds agent-orc against a target project. **`ORC_REPO_ROOT` is required** (no default). The script uses `.venv/bin/agent-orc` (run `uv sync` first), always passes `--yes`, and stores state under the target: `.orc/agent-orc.pid` and `.orc/logs/daemon.out`. The daemon starts in its own session (`setsid`) with stdin on `/dev/null`, so closing the launching terminal does not hang up the orchestrator.
@@ -85,7 +119,11 @@ Startup/config errors: exit **2**. Otherwise **0**, or **1** if a skill loop rai
 
 ## Logs
 
-Under the target project’s `.orc/logs/`: `orchestrator.log` and `.orc/logs/<agent>/run-<parallel-id>-<timestamp>.log`.
+Under the target project’s `.orc/logs/`: `orchestrator.log` and `.orc/logs/<agent>/run-<parallel-id>-<timestamp>.log`. `orchestrator.log` rotates daily at midnight UTC and keeps backups according to `orchestrator.log_retention_days` (default 5; `0` keeps all rotated backups).
+
+Housekeeping runs at supervisor startup and then every `housekeeping_interval_seconds` (default 1 hour; `0` disables the timer). It deletes expired `run-*.log` files, their `.hermes-usage.json` sidecars, and stale rotated `orchestrator.log.*` backups; atomically compacts expired rows out of `.orc/logs/runs.jsonl`; skips logs belonging to active runs; and never modifies `.orc/logs/usage.jsonl`.
+
+Finished runs append one summary row to `.orc/logs/runs.jsonl` (run id, agent, composite, schedule, provider, skill, issue, status, exit code, timestamps, duration, workdir, branch, log path, preservation flags, iterations, pid, usage summary). The ledger is readable when the daemon is stopped and drives `orcctl runs` and `stats` offline.
 
 ## Token usage ledger
 

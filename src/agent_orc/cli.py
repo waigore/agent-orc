@@ -108,7 +108,10 @@ def run(args: argparse.Namespace) -> int:
         return 0
 
     logs_dir = (repo_root / config.orchestrator.logs_dir).resolve()
-    setup_orchestrator_logging(logs_dir)
+    setup_orchestrator_logging(
+        logs_dir,
+        retention_days=config.orchestrator.log_retention_days,
+    )
     logger.info("loaded config from %s", config_dir)
 
     if args.purge_worktrees:

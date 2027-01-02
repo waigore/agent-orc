@@ -9,10 +9,11 @@ import os
 import re
 import shutil
 import subprocess
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import Any
 
 logger = logging.getLogger("agent_orc.worktree")
 
@@ -33,6 +34,39 @@ class WorktreeSession:
     repo_root: Path
     preserve_unfinished: bool = False
     ignore_patterns: tuple[str, ...] = ()
+
+
+@dataclass
+class WorktreeInfo:
+    """Inspection summary for one worktree directory under worktrees_dir."""
+
+    name: str
+    path: Path
+    branch: str
+    active: bool
+    issue: str | None
+    dirty_files: int
+    untracked_files: int
+    commits_ahead: int
+    has_unfinished_work: bool
+    last_activity_at: str
+    age_seconds: float
+
+    def to_dict(self) -> dict[str, Any]:
+        data: dict[str, Any] = {
+            "name": self.name,
+            "path": str(self.path),
+            "branch": self.branch,
+            "active": self.active,
+            "issue": self.issue,
+            "dirty_files": self.dirty_files,
+            "untracked_files": self.untracked_files,
+            "commits_ahead": self.commits_ahead,
+            "has_unfinished_work": self.has_unfinished_work,
+            "last_activity_at": self.last_activity_at,
+            "age_seconds": self.age_seconds,
+        }
+        return data
 
 
 def _run_git(
@@ -360,6 +394,121 @@ def find_resumable_worktree(
                     continue
             return session
     return None
+
+
+def _iso_utc(value: datetime) -> str:
+    if value.tzinfo is None:
+        value = value.replace(tzinfo=UTC)
+    return value.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+
+
+def _status_counts(path: Path, patterns: tuple[str, ...]) -> tuple[int, int]:
+    if not path.exists():
+        return 0, 0
+    status = _run_git(["status", "--porcelain", "-uall", "-z"], cwd=path, check=False)
+    if status.returncode != 0:
+        return 0, 0
+    entries = status.stdout.split("\0")
+    dirty = 0
+    untracked = 0
+    i = 0
+    while i < len(entries):
+        entry = entries[i]
+        i += 1
+        if not entry or len(entry) < 4:
+            continue
+        xy = entry[:2]
+        rel = entry[3:]
+        paths_to_check = [rel]
+        if ("R" in xy or "C" in xy) and i < len(entries):
+            original = entries[i]
+            i += 1
+            if original:
+                paths_to_check.append(original)
+        if patterns and all(path_is_ignored(p, patterns) for p in paths_to_check):
+            continue
+        if xy == "??":
+            untracked += 1
+        else:
+            dirty += 1
+    return dirty, untracked
+
+
+def _commits_ahead(session: WorktreeSession) -> int:
+    path = session.path
+    remotes = _run_git(["remote"], cwd=path, check=False)
+    if remotes.returncode != 0:
+        return 0
+    args = ["log", "--oneline", "HEAD"]
+    if remotes.stdout.strip():
+        args += ["--not", "--remotes"]
+    else:
+        base = _run_git(["rev-parse", "HEAD"], cwd=session.repo_root, check=False)
+        if base.returncode != 0 or not base.stdout.strip():
+            return 0
+        args += ["--not", base.stdout.strip()]
+    completed = _run_git(args, cwd=path, check=False)
+    if completed.returncode != 0:
+        return 0
+    return len([line for line in completed.stdout.splitlines() if line.strip()])
+
+
+def inspect_worktrees(
+    worktrees_dir: Path,
+    repo_root: Path,
+    *,
+    active_paths: Iterable[Path] | None = None,
+    ignore_patterns: Sequence[str] = (),
+    now: datetime | None = None,
+) -> list[WorktreeInfo]:
+    """Summarize worktrees under worktrees_dir, newest activity first."""
+    worktrees_dir = Path(worktrees_dir)
+    if not worktrees_dir.is_dir():
+        return []
+    active: set[Path] = set()
+    for raw in active_paths or ():
+        try:
+            active.add(Path(raw).resolve())
+        except OSError:
+            continue
+    ref_now = now or datetime.now(UTC)
+    if ref_now.tzinfo is None:
+        ref_now = ref_now.replace(tzinfo=UTC)
+    patterns = tuple(ignore_patterns or ())
+    infos: list[WorktreeInfo] = []
+    for path in sorted(child for child in worktrees_dir.iterdir() if child.is_dir()):
+        branch = worktree_current_branch(path)
+        session = WorktreeSession(
+            path=path,
+            branch=branch,
+            repo_root=repo_root,
+            ignore_patterns=patterns,
+        )
+        issue = read_resume_issue(session)
+        dirty, untracked = _status_counts(path, patterns)
+        ahead = _commits_ahead(session)
+        try:
+            last_activity = worktree_last_activity(session)
+        except OSError:
+            last_activity = ref_now
+        age = max(0.0, (ref_now - last_activity).total_seconds())
+        infos.append(
+            WorktreeInfo(
+                name=path.name,
+                path=path,
+                branch=branch,
+                active=path.resolve() in active,
+                issue=issue,
+                dirty_files=dirty,
+                untracked_files=untracked,
+                commits_ahead=ahead,
+                has_unfinished_work=worktree_has_unfinished_work(session),
+                last_activity_at=_iso_utc(last_activity),
+                age_seconds=age,
+            )
+        )
+    infos.sort(key=lambda info: info.age_seconds)
+    return infos
 
 
 def delete_worktree(session: WorktreeSession | None) -> None:

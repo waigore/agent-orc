@@ -20,6 +20,9 @@ from agent_orc.providers.cmd import (
 
 DEFAULT_SCHEDULE_TIMEZONE = "Asia/Hong_Kong"
 DEFAULT_RESUME_MAX_AGE_SECONDS = 86400.0
+DEFAULT_LOG_RETENTION_DAYS = 5
+DEFAULT_HOUSEKEEPING_INTERVAL_SECONDS = 3600.0
+LOOPBACK_CONTROL_HOSTS = frozenset({"127.0.0.1", "::1", "localhost"})
 
 
 class ConfigError(Exception):
@@ -128,6 +131,11 @@ class OrchestratorConfig:
     preserve_on_exit_zero: bool = False
     preserve_ignore_patterns: list[str] = field(default_factory=list)
     resume_max_age_seconds: float = DEFAULT_RESUME_MAX_AGE_SECONDS
+    control_enabled: bool = True
+    control_host: str = "127.0.0.1"
+    control_port: int = 0
+    log_retention_days: int = DEFAULT_LOG_RETENTION_DAYS
+    housekeeping_interval_seconds: float = DEFAULT_HOUSEKEEPING_INTERVAL_SECONDS
 
 
 @dataclass
@@ -279,6 +287,23 @@ def _validate_timezone(value: Any, label: str) -> str:
     return text
 
 
+def _validate_control_host(value: Any, label: str) -> str:
+    if not isinstance(value, str) or not value.strip():
+        raise ConfigError(f"{label} must be a loopback host (127.0.0.1, ::1, or localhost)")
+    text = value.strip()
+    if text not in LOOPBACK_CONTROL_HOSTS:
+        raise ConfigError(
+            f"{label} must be a loopback host (127.0.0.1, ::1, or localhost); got {text!r}"
+        )
+    return text
+
+
+def _control_port(value: Any, label: str) -> int:
+    if isinstance(value, bool) or not isinstance(value, int) or not (0 <= value <= 65535):
+        raise ConfigError(f"{label} must be an integer between 0 and 65535")
+    return value
+
+
 def _parse_orchestrator(raw: dict[str, Any]) -> OrchestratorConfig:
     cooldown = _non_negative_seconds(
         raw.get("cooldown_seconds", 10), "orchestrator.cooldown_seconds"
@@ -337,6 +362,26 @@ def _parse_orchestrator(raw: dict[str, Any]) -> OrchestratorConfig:
         resume_max_age_seconds=_non_negative_seconds(
             raw.get("resume_max_age_seconds", DEFAULT_RESUME_MAX_AGE_SECONDS),
             "orchestrator.resume_max_age_seconds",
+        ),
+        control_enabled=_parse_bool(
+            raw.get("control_enabled", True),
+            "orchestrator.control_enabled",
+        ),
+        control_host=_validate_control_host(
+            raw.get("control_host", "127.0.0.1"),
+            "orchestrator.control_host",
+        ),
+        control_port=_control_port(
+            raw.get("control_port", 0),
+            "orchestrator.control_port",
+        ),
+        log_retention_days=_non_negative_int(
+            raw.get("log_retention_days", DEFAULT_LOG_RETENTION_DAYS),
+            "orchestrator.log_retention_days",
+        ),
+        housekeeping_interval_seconds=_non_negative_seconds(
+            raw.get("housekeeping_interval_seconds", DEFAULT_HOUSEKEEPING_INTERVAL_SECONDS),
+            "orchestrator.housekeeping_interval_seconds",
         ),
     )
 
