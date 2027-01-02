@@ -27,7 +27,10 @@ Ruleset on default branch, **Active**, bypass empty:
 
 ## 4. Labels
 
-At least `no-automerge` (opt out of auto-merge).
+- `no-automerge` — opt out of auto-merge (user-requested only)
+- `todo` — queued for work
+- `resolved` — fix merged; awaiting verification
+- Default GitHub labels used by the issue workflow: `help wanted`, `bug`, `enhancement`, `question`
 
 ## Related
 
