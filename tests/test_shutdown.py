@@ -275,3 +275,25 @@ def test_force_shutdown_touches_preserved_worktree_updated_at(temp_git_repo: Pat
     refreshed = read_resume_updated_at(session)
     assert refreshed is not None
     assert refreshed > old_ts + timedelta(days=1)
+
+
+def test_force_shutdown_respects_ignore_patterns(temp_git_repo: Path) -> None:
+    wt_dir = temp_git_repo / ".orc" / "worktrees"
+    ignored_only = create_worktree(temp_git_repo, wt_dir, "ign-shut-1")
+    ignored_only.preserve_unfinished = True
+    ignored_only.ignore_patterns = ("*.uid",)
+    (ignored_only.path / "scene.uid").write_text("uid://temp\n", encoding="utf-8")
+
+    mixed = create_worktree(temp_git_repo, wt_dir, "ign-shut-2")
+    mixed.preserve_unfinished = True
+    mixed.ignore_patterns = ("*.uid",)
+    (mixed.path / "scene.uid").write_text("uid://temp\n", encoding="utf-8")
+    (mixed.path / "real.txt").write_text("keep\n", encoding="utf-8")
+
+    ctl = ShutdownController()
+    ctl.register_worktree(ignored_only)
+    ctl.register_worktree(mixed)
+    ctl.force_shutdown()
+
+    assert not ignored_only.path.exists()
+    assert mixed.path.exists()

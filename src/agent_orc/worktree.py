@@ -9,6 +9,7 @@ import os
 import re
 import shutil
 import subprocess
+from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -31,6 +32,7 @@ class WorktreeSession:
     branch: str
     repo_root: Path
     preserve_unfinished: bool = False
+    ignore_patterns: tuple[str, ...] = ()
 
 
 def _run_git(
@@ -179,16 +181,91 @@ def _delete_resume_meta(session: WorktreeSession) -> None:
         logger.warning("failed to remove resume metadata %s", path)
 
 
-def worktree_has_unfinished_work(session: WorktreeSession) -> bool:
+def _strip_dot_slash(pattern: str) -> str:
+    pat = pattern.strip()
+    while pat.startswith("./"):
+        pat = pat[2:]
+    return pat
+
+
+def _glob_to_regex(pattern: str) -> re.Pattern[str]:
+    pat = _strip_dot_slash(pattern)
+    if pat.endswith("/"):
+        pat = f"{pat}**"
+    out: list[str] = ["^"]
+    i = 0
+    n = len(pat)
+    while i < n:
+        ch = pat[i]
+        if ch == "*":
+            if i + 1 < n and pat[i + 1] == "*":
+                if i + 2 < n and pat[i + 2] == "/":
+                    out.append("(?:.*/)?")
+                    i += 3
+                else:
+                    out.append(".*")
+                    i += 2
+            else:
+                out.append("[^/]*")
+                i += 1
+        elif ch == "?":
+            out.append("[^/]")
+            i += 1
+        else:
+            out.append(re.escape(ch))
+            i += 1
+    out.append("$")
+    return re.compile("".join(out))
+
+
+def _path_matches_pattern(rel_path: str, pattern: str) -> bool:
+    rel = rel_path.strip("/")
+    pat = _strip_dot_slash(pattern)
+    if not pat:
+        return False
+    regex = _glob_to_regex(pat)
+    if "/" not in pat:
+        return bool(regex.match(rel.rsplit("/", 1)[-1]) or regex.match(rel))
+    return bool(regex.match(rel))
+
+
+def path_is_ignored(rel_path: str, ignore_patterns: Sequence[str]) -> bool:
+    """Return True when rel_path matches any configured ignore glob."""
+    return any(_path_matches_pattern(rel_path, pat) for pat in ignore_patterns)
+
+
+def worktree_has_unfinished_work(
+    session: WorktreeSession,
+    *,
+    ignore_patterns: Sequence[str] | None = None,
+) -> bool:
     """True when the worktree has uncommitted files or commits not yet on a remote/base."""
     path = session.path
     if not path.exists():
         return False
-    status = _run_git(["status", "--porcelain"], cwd=path, check=False)
+    patterns = tuple(ignore_patterns) if ignore_patterns is not None else session.ignore_patterns
+    status = _run_git(["status", "--porcelain", "-uall", "-z"], cwd=path, check=False)
     if status.returncode != 0:
         return True
-    if status.stdout.strip():
-        return True
+    entries = status.stdout.split("\0")
+    i = 0
+    while i < len(entries):
+        entry = entries[i]
+        i += 1
+        if not entry:
+            continue
+        if len(entry) < 4:
+            return True
+        xy = entry[:2]
+        rel = entry[3:]
+        paths_to_check = [rel]
+        if ("R" in xy or "C" in xy) and i < len(entries):
+            orig_rel = entries[i]
+            i += 1
+            if orig_rel:
+                paths_to_check.append(orig_rel)
+        if any(not path_is_ignored(p, patterns) for p in paths_to_check):
+            return True
     remotes = _run_git(["remote"], cwd=path, check=False)
     if remotes.returncode != 0:
         return True
@@ -244,6 +321,7 @@ def find_resumable_worktree(
     *,
     max_age_seconds: float | None = None,
     now: datetime | None = None,
+    ignore_patterns: Sequence[str] | None = None,
 ) -> WorktreeSession | None:
     """Return the newest unfinished worktree for this slot, if one still exists."""
     if not worktrees_dir.is_dir():
@@ -262,10 +340,12 @@ def find_resumable_worktree(
     ref_now = now or datetime.now(UTC)
     if ref_now.tzinfo is None:
         ref_now = ref_now.replace(tzinfo=UTC)
+    patterns = tuple(ignore_patterns or ())
     for path in candidates:
         session = _existing_slot_session(path, prefix=prefix, safe=safe, repo_root=repo_root)
         if session is None:
             continue
+        session.ignore_patterns = patterns
         if worktree_has_unfinished_work(session):
             if max_age_seconds is not None and max_age_seconds > 0:
                 age = (ref_now - worktree_last_activity(session)).total_seconds()
@@ -303,11 +383,16 @@ def delete_worktree(session: WorktreeSession | None) -> None:
     logger.info("deleted worktree %s (branch %s)", path, branch)
 
 
-def worktree_fingerprint(workdir: Path) -> str | None:
+def worktree_fingerprint(
+    workdir: Path,
+    *,
+    ignore_patterns: Sequence[str] | None = None,
+) -> str | None:
     """Hash HEAD, diff vs HEAD, and non-ignored untracked file contents.
 
     Returns None if git cannot inspect the worktree so callers fail open.
     """
+    patterns = tuple(ignore_patterns or ())
     hasher = hashlib.sha256()
     try:
         head = subprocess.run(
@@ -319,12 +404,34 @@ def worktree_fingerprint(workdir: Path) -> str | None:
         hasher.update(b"HEAD\0")
         hasher.update(head)
 
-        diff = subprocess.run(
-            ["git", "diff", "HEAD"],
-            cwd=str(workdir),
-            capture_output=True,
-            check=True,
-        ).stdout
+        if not patterns:
+            diff = subprocess.run(
+                ["git", "diff", "HEAD"],
+                cwd=str(workdir),
+                capture_output=True,
+                check=True,
+            ).stdout
+        else:
+            changed_raw = subprocess.run(
+                ["git", "diff", "HEAD", "--name-only", "-z"],
+                cwd=str(workdir),
+                capture_output=True,
+                check=True,
+            ).stdout
+            changed_paths = sorted(
+                os.fsdecode(p)
+                for p in changed_raw.split(b"\0")
+                if p and not path_is_ignored(os.fsdecode(p), patterns)
+            )
+            if changed_paths:
+                diff = subprocess.run(
+                    ["git", "diff", "HEAD", "--", *changed_paths],
+                    cwd=str(workdir),
+                    capture_output=True,
+                    check=True,
+                ).stdout
+            else:
+                diff = b""
         hasher.update(b"\0DIFF\0")
         hasher.update(diff)
 
@@ -338,7 +445,11 @@ def worktree_fingerprint(workdir: Path) -> str | None:
         logger.warning("worktree fingerprint failed for %s: %s", workdir, exc)
         return None
 
-    paths = sorted(p for p in untracked_raw.split(b"\0") if p)
+    paths = sorted(
+        p
+        for p in untracked_raw.split(b"\0")
+        if p and (not patterns or not path_is_ignored(os.fsdecode(p), patterns))
+    )
     hasher.update(b"\0UNTRACKED\0")
     for rel_bytes in paths:
         hasher.update(rel_bytes)

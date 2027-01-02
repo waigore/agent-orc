@@ -20,6 +20,8 @@ def write_test_config(
     agent_timing: dict[str, dict] | None = None,
     schedules: dict[str, dict] | None = None,
     preserve_unfinished_work: bool = False,
+    preserve_on_exit_zero: bool | None = None,
+    preserve_ignore_patterns: list[str] | None = None,
     resume_max_age_seconds: float | None = None,
 ) -> Path:
     config_dir.mkdir(parents=True, exist_ok=True)
@@ -55,6 +57,10 @@ def write_test_config(
     }
     if gate_initial is not None:
         orchestrator["gate_backoff_initial_seconds"] = gate_initial
+    if preserve_on_exit_zero is not None:
+        orchestrator["preserve_on_exit_zero"] = preserve_on_exit_zero
+    if preserve_ignore_patterns is not None:
+        orchestrator["preserve_ignore_patterns"] = preserve_ignore_patterns
     if resume_max_age_seconds is not None:
         orchestrator["resume_max_age_seconds"] = resume_max_age_seconds
 

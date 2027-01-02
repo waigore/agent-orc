@@ -24,6 +24,8 @@ from agent_orc.config import (
     resolved_gate_backoff_max_seconds,
     resolved_max_continuations,
     resolved_max_no_progress_continuations,
+    resolved_preserve_ignore_patterns,
+    resolved_preserve_on_exit_zero,
     resolved_preserve_unfinished_work,
     resolved_resume_max_age_seconds,
 )
@@ -85,12 +87,14 @@ async def _find_slot_resumable(
     if not resume_unfinished or not resolved_preserve_unfinished_work(agent, config.orchestrator):
         return None
     max_age = resolved_resume_max_age_seconds(agent, config.orchestrator)
+    ignore_patterns = resolved_preserve_ignore_patterns(agent, config.orchestrator)
     return await asyncio.to_thread(
         find_resumable_worktree,
         worktrees_dir,
         worktree_key,
         repo_root,
         max_age_seconds=max_age,
+        ignore_patterns=ignore_patterns,
     )
 
 
@@ -871,6 +875,8 @@ async def _execute_run(
     made_progress = False
     code = 1
     preserve = resolved_preserve_unfinished_work(agent, orch)
+    preserve_on_zero = resolved_preserve_on_exit_zero(agent, orch)
+    ignore_patterns = tuple(resolved_preserve_ignore_patterns(agent, orch))
     try:
         if orch.pull_before_run:
             await asyncio.to_thread(pull_repo, repo_root, orch.default_branch)
@@ -901,6 +907,7 @@ async def _execute_run(
                 base_branch=orch.default_branch,
             )
         session.preserve_unfinished = preserve
+        session.ignore_patterns = ignore_patterns
         if not resumed or read_resume_issue(session) != issue_label:
             write_resume_issue(session, issue_label)
         shutdown.register_worktree(session)
@@ -935,7 +942,9 @@ async def _execute_run(
         max_iterations = 1 + resolved_max_continuations(agent, orch) if is_cmd else 1
         no_progress_limit = resolved_max_no_progress_continuations(agent, orch) if is_cmd else 0
         start_fp = (
-            await asyncio.to_thread(worktree_fingerprint, session.path)
+            await asyncio.to_thread(
+                worktree_fingerprint, session.path, ignore_patterns=ignore_patterns
+            )
             if resumed or (is_cmd and no_progress_limit > 0)
             else None
         )
@@ -975,7 +984,9 @@ async def _execute_run(
                 and not shutdown.shutting_down
             ):
                 if no_progress_limit > 0:
-                    curr_fp = await asyncio.to_thread(worktree_fingerprint, session.path)
+                    curr_fp = await asyncio.to_thread(
+                        worktree_fingerprint, session.path, ignore_patterns=ignore_patterns
+                    )
                     if prev_fp is not None and curr_fp is not None and curr_fp == prev_fp:
                         no_progress_streak += 1
                     else:
@@ -1002,7 +1013,9 @@ async def _execute_run(
                 continue
             break
         if resumed and not shutdown.shutting_down:
-            end_fp = await asyncio.to_thread(worktree_fingerprint, session.path)
+            end_fp = await asyncio.to_thread(
+                worktree_fingerprint, session.path, ignore_patterns=ignore_patterns
+            )
             if start_fp is not None and end_fp is not None:
                 if end_fp == start_fp:
                     if code == 0:
@@ -1029,11 +1042,13 @@ async def _execute_run(
                 await ownership.release(owner)
         finally:
             if session is not None:
-                if (
+                should_preserve = (
                     not drop_stale_resumed
                     and session.preserve_unfinished
+                    and (code != 0 or shutdown.shutting_down or preserve_on_zero)
                     and worktree_has_unfinished_work(session)
-                ):
+                )
+                if should_preserve:
                     if not resumed or made_progress:
                         await asyncio.to_thread(touch_resume_meta, session)
                     logger.info(

@@ -92,6 +92,8 @@ class AgentConfig:
     max_continuations: int | None = None
     max_no_progress_continuations: int | None = None
     preserve_unfinished_work: bool | None = None
+    preserve_on_exit_zero: bool | None = None
+    preserve_ignore_patterns: list[str] | None = None
     resume_max_age_seconds: float | None = None
     chain: list[AgentConfig] | None = None
 
@@ -123,6 +125,8 @@ class OrchestratorConfig:
     max_continuations: int = DEFAULT_MAX_CONTINUATIONS
     max_no_progress_continuations: int = DEFAULT_MAX_NO_PROGRESS_CONTINUATIONS
     preserve_unfinished_work: bool = True
+    preserve_on_exit_zero: bool = False
+    preserve_ignore_patterns: list[str] = field(default_factory=list)
     resume_max_age_seconds: float = DEFAULT_RESUME_MAX_AGE_SECONDS
 
 
@@ -204,11 +208,39 @@ def _optional_bool(body: dict[str, Any], key: str, label: str) -> bool | None:
     return _parse_bool(body[key], label)
 
 
+def _parse_string_list(value: Any, label: str) -> list[str]:
+    if not isinstance(value, list) or not all(
+        isinstance(x, str) and bool(x.strip()) for x in value
+    ):
+        raise ConfigError(f"{label} must be a list of non-empty strings")
+    return [x.strip() for x in value]
+
+
+def _optional_string_list(body: dict[str, Any], key: str, label: str) -> list[str] | None:
+    if key not in body or body[key] is None:
+        return None
+    return _parse_string_list(body[key], label)
+
+
 def resolved_preserve_unfinished_work(agent: AgentConfig, orch: OrchestratorConfig) -> bool:
     """Keep and later resume a worktree that still has unfinished edits."""
     if agent.preserve_unfinished_work is None:
         return orch.preserve_unfinished_work
     return agent.preserve_unfinished_work
+
+
+def resolved_preserve_on_exit_zero(agent: AgentConfig, orch: OrchestratorConfig) -> bool:
+    """Whether to preserve dirty/unpushed worktrees even when the CLI exits 0."""
+    if agent.preserve_on_exit_zero is None:
+        return orch.preserve_on_exit_zero
+    return agent.preserve_on_exit_zero
+
+
+def resolved_preserve_ignore_patterns(agent: AgentConfig, orch: OrchestratorConfig) -> list[str]:
+    """Glob patterns ignored when checking worktree dirtiness and fingerprinting."""
+    if agent.preserve_ignore_patterns is None:
+        return list(orch.preserve_ignore_patterns)
+    return list(agent.preserve_ignore_patterns)
 
 
 def resolved_resume_max_age_seconds(agent: AgentConfig, orch: OrchestratorConfig) -> float:
@@ -292,6 +324,16 @@ def _parse_orchestrator(raw: dict[str, Any]) -> OrchestratorConfig:
             raw.get("preserve_unfinished_work", True),
             "orchestrator.preserve_unfinished_work",
         ),
+        preserve_on_exit_zero=_parse_bool(
+            raw.get("preserve_on_exit_zero", False),
+            "orchestrator.preserve_on_exit_zero",
+        ),
+        preserve_ignore_patterns=_parse_string_list(
+            raw["preserve_ignore_patterns"],
+            "orchestrator.preserve_ignore_patterns",
+        )
+        if "preserve_ignore_patterns" in raw and raw["preserve_ignore_patterns"] is not None
+        else [],
         resume_max_age_seconds=_non_negative_seconds(
             raw.get("resume_max_age_seconds", DEFAULT_RESUME_MAX_AGE_SECONDS),
             "orchestrator.resume_max_age_seconds",
@@ -374,6 +416,12 @@ def _parse_leaf_agent(
         preserve_unfinished_work=_optional_bool(
             body, "preserve_unfinished_work", f"{path}.preserve_unfinished_work"
         ),
+        preserve_on_exit_zero=_optional_bool(
+            body, "preserve_on_exit_zero", f"{path}.preserve_on_exit_zero"
+        ),
+        preserve_ignore_patterns=_optional_string_list(
+            body, "preserve_ignore_patterns", f"{path}.preserve_ignore_patterns"
+        ),
         resume_max_age_seconds=_optional_seconds(
             body, "resume_max_age_seconds", f"{path}.resume_max_age_seconds"
         ),
@@ -402,6 +450,12 @@ def _copy_leaf_as_step(composite_name: str, ref: str, leaf: AgentConfig) -> Agen
         max_continuations=leaf.max_continuations,
         max_no_progress_continuations=leaf.max_no_progress_continuations,
         preserve_unfinished_work=leaf.preserve_unfinished_work,
+        preserve_on_exit_zero=leaf.preserve_on_exit_zero,
+        preserve_ignore_patterns=(
+            list(leaf.preserve_ignore_patterns)
+            if leaf.preserve_ignore_patterns is not None
+            else None
+        ),
         resume_max_age_seconds=leaf.resume_max_age_seconds,
         chain=None,
     )
